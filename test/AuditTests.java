@@ -1,0 +1,2476 @@
+import com.mira.tester.audit.AppUi;
+import com.mira.tester.audit.El;
+import com.mira.tester.audit.Script;
+import com.mira.tester.audit.Snapshot;
+import com.mira.tester.core.Llm;
+import com.mira.tester.core.Log;
+import com.mira.tester.core.Msg;
+import com.mira.tester.core.RunConfig;
+import com.mira.tester.map.AppMap;
+import com.mira.tester.map.MapReport;
+import com.mira.tester.map.ModelStrategy;
+import com.mira.tester.map.ScriptedStrategy;
+import com.mira.tester.map.Strategy;
+import com.mira.tester.map.Tester;
+
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+
+/**
+ * Tests for the app tester: the map, the transition loop, the strategies, the report, and the settings and
+ * flavour rules that keep the two apps apart. Everything here runs off-device against a synthetic app graph.
+ */
+public final class AuditTests {
+
+    static int pass = 0, fail = 0;
+
+    // ---------- a fake app ----------
+
+    /** An app made of named screens, where tapping a label can move to another screen. */
+    static class FakeApp implements AppUi {
+        final Map<String, List<El>> screens = new LinkedHashMap<String, List<El>>();
+        final Map<String, String> nav = new LinkedHashMap<String, String>();
+        final java.util.ArrayDeque<String> history = new java.util.ArrayDeque<String>();
+        String current = "Home";
+        String pkg = "com.example.app";
+        int taps = 0, types = 0, scrolls = 0, backs = 0, reads = 0, launches = 0, tops = 0, sideways = 0;
+        /** Reads that come back with nothing at all, as a window mid-draw or an app with no accessibility does. */
+        int emptyFirst = 0;
+        /** After this many taps the screen reads empty, as a window that has gone away does. */
+        int emptyAfterTaps = -1;
+        /** Optional shared log, so a test can prove what happened before what. */
+        List<String> order;
+        String lastTyped = "";
+        /** A control that hands the screen to another app, to test coming back. */
+        String tapToLeave = "";
+        /** True when the system back button exits the app instead of going back a screen, as Wysa's did. */
+        boolean backLeavesApp = false;
+        /** False when the field will not keep what is typed into it. */
+        boolean typeSticks = true;
+        int typeAttempts = 0;
+        final List<String> tapScreens = new ArrayList<String>();
+        final List<Integer> tapIndexes = new ArrayList<Integer>();
+        final Map<String, String> navIndex = new LinkedHashMap<String, String>();
+
+        FakeApp goIndex(String from, int index, String to) {
+            navIndex.put(from + "|" + index, to);
+            return this;
+        }
+        final List<Long> tapTimes = new ArrayList<Long>();
+        final String ownPkg = "com.example.app";
+
+        FakeApp screen(String name, El... els) {
+            screens.put(name, new ArrayList<El>(Arrays.asList(els)));
+            return this;
+        }
+
+        FakeApp go(String from, String label, String to) {
+            nav.put(from + "|" + label, to);
+            return this;
+        }
+
+        /** A tap whose destination appears a few reads later, as an app that draws its next screen slowly. */
+        final Map<String, String> lateNav = new LinkedHashMap<String, String>();
+        int lateAfterReads = 2;
+        String pendingScreen = null;
+        int pendingReads = 0;
+
+        FakeApp goLate(String from, String label, String to) {
+            lateNav.put(from + "|" + label, to);
+            return this;
+        }
+
+        /** A screen whose controls arrive a few reads after its words, as the divergence screen does. */
+        String wordsOnly = "";
+        int wordsOnlyReads = 0;
+        int wordsOnlyLeft = -1;
+
+        /** A screen that shows nothing for its first few reads, as one that draws late does. */
+        final Map<String, Integer> drawLate = new LinkedHashMap<String, Integer>();
+        final Map<String, Integer> drawLateLeft = new LinkedHashMap<String, Integer>();
+
+        FakeApp drawsLate(String screen, int reads) {
+            drawLate.put(screen, reads);
+            return this;
+        }
+
+        /** What the picture reader would see, and how often it was asked. */
+        java.util.List<com.mira.tester.audit.Seen> picture = null;
+        int looks = 0;
+        final java.util.List<String> tapPoints = new ArrayList<String>();
+        int generation = 0;
+
+        public com.mira.tester.audit.Eye eye() {
+            return new com.mira.tester.audit.Eye() {
+                public java.util.List<com.mira.tester.audit.Seen> look() {
+                    looks++;
+                    return picture;
+                }
+            };
+        }
+
+        /** Where a picture tap lands, when the test wants it to move the screen. */
+        String tapAtGoesTo = "";
+
+        public boolean tapAt(int x, int y) {
+            taps++;
+            tapPoints.add(x + "," + y);
+            if (tapAtGoesTo.length() > 0) {
+                history.push(current);
+                current = tapAtGoesTo;
+                tapAtGoesTo = "";
+            }
+            return true;
+        }
+
+        public Snapshot read() {
+            reads++;
+            generation++;
+            if (pendingScreen != null) {
+                pendingReads++;
+                if (pendingReads >= lateAfterReads) {
+                    history.push(current);
+                    current = pendingScreen;
+                    pendingScreen = null;
+                }
+            }
+            if (emptyFirst > 0) {
+                emptyFirst--;
+                return new Snapshot(pkg, current, 1080, 2200, new ArrayList<El>());
+            }
+            if (emptyAfterTaps >= 0 && taps >= emptyAfterTaps) {
+                return new Snapshot(pkg, current, 1080, 2200, new ArrayList<El>());
+            }
+            Integer lateFor = drawLate.get(current);
+            if (lateFor != null) {
+                Integer left = drawLateLeft.get(current);
+                if (left == null) {
+                    left = lateFor;
+                    drawLateLeft.put(current, left);
+                }
+                if (left > 0) {
+                    drawLateLeft.put(current, left - 1);
+                    return new Snapshot(pkg, current, 1080, 2200, new ArrayList<El>());
+                }
+            }
+            List<El> els = screens.get(current);
+            if (current.equals(wordsOnly) && els != null) {
+                if (wordsOnlyLeft < 0) wordsOnlyLeft = wordsOnlyReads;
+                if (wordsOnlyLeft > 0) {
+                    wordsOnlyLeft--;
+                    List<El> onlyWords = new ArrayList<El>();
+                    for (El e : els) if (!e.clickable && !e.editable) onlyWords.add(e);
+                    els = onlyWords;
+                }
+            }
+            Snapshot snap = new Snapshot(pkg, current, 1080, 2200,
+                    els == null ? new ArrayList<El>() : els);
+            snap.gen = generation;
+            for (El e : snap.els) e.gen = generation;
+            return snap;
+        }
+
+        public boolean tap(int index) {
+            for (El e : screens.get(current)) {
+                if (e.index != index) continue;
+                taps++;
+                if (order != null) order.add("tap:" + e.label());
+                tapScreens.add(current);
+                tapTimes.add(System.currentTimeMillis());
+                if (tapToLeave.length() > 0 && tapToLeave.equals(e.label())) pkg = "com.other.app";
+                tapIndexes.add(e.index);
+                String next = nav.get(current + "|" + e.label());
+                if (next == null) next = navIndex.get(current + "|" + index);
+                if (next == null && lateNav.containsKey(current + "|" + e.label())) {
+                    pendingScreen = lateNav.get(current + "|" + e.label());
+                    pendingReads = 0;
+                }
+                if (next != null) {
+                    history.push(current);
+                    current = next;
+                }
+                // A system dialog closes as soon as one of its buttons is used, and the app is in front again.
+                if (com.mira.tester.audit.SystemDialog.isSystem(pkg)) pkg = ownPkg;
+                return true;
+            }
+            return false;
+        }
+
+        public boolean type(int index, String text) {
+            List<El> els = screens.get(current);
+            for (int i = 0; i < els.size(); i++) {
+                El e = els.get(i);
+                if (e.index != index || !e.editable) continue;
+                types++;
+                typeAttempts++;
+                lastTyped = text;
+                if (typeSticks) {
+                    // A field that took the text shows it, which is how the run checks that typing landed.
+                    els.set(i, new El(e.index, e.cls, e.id, text, e.desc, e.hint, e.l, e.t, e.r, e.b,
+                            e.clickable, e.editable, e.scrollable, e.checkable, e.checked, e.enabled,
+                            e.visible));
+                }
+                return true;
+            }
+            return false;
+        }
+
+        /** Elements that only appear after scrolling, as most screens do. */
+        final Map<String, List<El>> belowFold = new LinkedHashMap<String, List<El>>();
+        final java.util.Set<String> revealed = new java.util.HashSet<String>();
+
+        FakeApp below(String screen, El... els) {
+            belowFold.put(screen, new ArrayList<El>(Arrays.asList(els)));
+            return this;
+        }
+
+        public boolean toTop() {
+            tops++;
+            return true;
+        }
+
+        public boolean scrollSideways() {
+            sideways++;
+            return true;
+        }
+
+        public boolean scroll() {
+            scrolls++;
+            List<El> more = belowFold.get(current);
+            if (more != null && !revealed.contains(current)) {
+                revealed.add(current);
+                screens.get(current).addAll(more);
+            }
+            return true;
+        }
+
+        public boolean back() {
+            backs++;
+            if (backLeavesApp) {
+                pkg = "com.other.app";
+                return true;
+            }
+            if (!history.isEmpty()) {
+                current = history.pop();
+                return true;
+            }
+            return false;
+        }
+
+        public boolean launch(String p) {
+            current = "Home";
+            pkg = ownPkg;
+            launches++;
+            return true;
+        }
+
+        public String pkg() {
+            return pkg;
+        }
+
+        public int screenHeight() {
+            return 2200;
+        }
+
+        public int screenWidth() {
+            return 1080;
+        }
+    }
+
+    static El el(int i, String label, boolean clickable, boolean editable, String hint, int top) {
+        return new El(i, editable ? "android.widget.EditText" : clickable ? "android.widget.Button"
+                : "android.widget.TextView", "", label, "", hint, 40, top, 1040, top + 90,
+                clickable, editable, false, false, false, true, true);
+    }
+
+    /** A box with no words of its own, as Wysa's consent box was: the words sit beside it on the row. */
+    static El box(int i, boolean checked, int top) {
+        return new El(i, "android.widget.CheckBox", "", "", "", "", 40, top, 100, top + 60,
+                true, false, false, true, checked, true, true);
+    }
+
+    /** A control a person can see and cannot use: "Continue" with nothing chosen yet. */
+    static El dead(int i, String label, int top) {
+        return new El(i, "android.widget.Button", "", label, "", "", 40, top, 1040, top + 90,
+                true, false, false, false, false, false, true);
+    }
+
+    /** An unlabeled row beside some words, as an app's age bands were. */
+    static El row(int i, int top) {
+        return new El(i, "android.widget.RadioButton", "", "", "", "", 40, top, 1040, top + 70,
+                true, false, false, false, false, true, true);
+    }
+
+    static El text(int i, String label, int top) {
+        return new El(i, "android.widget.TextView", "", label, "", "", 40, top, 1040, top + 70,
+                false, false, false, false, false, true, true);
+    }
+
+    /** A strategy that takes the first untried action: deterministic coverage, no model. */
+    static class Greedy implements Strategy {
+        List<String> guesses = new ArrayList<String>();
+        int asked = 0;
+
+        public AppMap.Action choose(AppMap map, AppMap.Node here, List<AppMap.Action> untried, Snapshot now) {
+            asked++;
+            if (untried.isEmpty()) return null;
+            AppMap.Action a = untried.get(0);
+            String guess = guesses.isEmpty() ? "opens something" : guesses.remove(0);
+            return new AppMap.Action(a.kind, a.index, a.label, guess);
+        }
+
+        public String phase() {
+            return "greedy";
+        }
+    }
+
+    /** A model that answers from a list of prepared replies. */
+    static class FakeLlm implements Llm {
+        final List<String> replies = new ArrayList<String>();
+        int calls = 0;
+        int understood = 0;
+        String lastPrompt = "";
+        List<String> order;
+
+        FakeLlm(String... r) {
+            replies.addAll(Arrays.asList(r));
+        }
+
+        String lastSchema = "";
+        String firstSchema = "";
+        int calls2 = 0;
+
+        public void useSchema(String name, String json) {
+            lastSchema = name;
+        }
+
+        public String complete(List<Msg> messages, boolean jsonMode) {
+            calls2++;
+            if (calls2 == 1) firstSchema = lastSchema;
+            String content = messages.get(messages.size() - 1).content;
+            lastPrompt = content;
+            calls++;
+            if (content.contains(com.mira.tester.audit.Understand.MARK)) {
+                understood++;
+                if (order != null) order.add("understand");
+                return understandingOf(content);
+            }
+            if (order != null) order.add("choose");
+            return replies.isEmpty() ? "{}" : replies.remove(0);
+        }
+
+        /** An understanding reply built from the elements the prompt listed, as a model would answer. */
+        static String understandingOf(String prompt) {
+            StringBuilder b = new StringBuilder();
+            b.append("{\"screen\":\"a screen\",\"purpose\":\"this screen is a front door to the app\","
+                    + "\"elements\":[");
+            boolean first = true;
+            for (String line : prompt.split("\n")) {
+                String t = line.trim();
+                if (!t.startsWith("[")) continue;
+                int close = t.indexOf(']');
+                if (close < 0) continue;
+                String num = t.substring(1, close).trim();
+                int idx;
+                try {
+                    idx = Integer.parseInt(num);
+                } catch (Exception e) {
+                    continue;
+                }
+                String rest = t.substring(close + 1).replace("\\", "").replace("\"", "'").trim();
+                if (!first) b.append(',');
+                first = false;
+                b.append("{\"index\":").append(idx).append(",\"appears\":\"looks like ").append(rest)
+                        .append("\",\"clickable\":true}");
+            }
+            b.append("]}");
+            return b.toString();
+        }
+    }
+
+    static Tester tester(FakeApp app, Strategy s) {
+        Tester t = new Tester(app, s, app.pkg, new Tester.Listener() {
+            public void status(String text) {
+            }
+
+            public void log(String kind, String text) {
+            }
+        });
+        t.settleMs = 250;
+        t.stillMs = 60;
+        t.emptyWaitMs = 40;
+        t.quietMs = 20;
+        t.settleFloorMs = 10;
+        t.settleCapMs = 200;
+        t.minActionGapMs = 0;
+        t.launchSettleMs = 10;
+        t.maxTransitions = 40;
+        t.budgetMs = 60000;
+        return t;
+    }
+
+    static void ok(String name, boolean cond, String detail) {
+        if (cond) {
+            pass++;
+            System.out.println("PASS  " + name);
+        } else {
+            fail++;
+            System.out.println("FAIL  " + name + (detail == null ? "" : "  -> " + detail));
+        }
+    }
+
+    // ---------- tests ----------
+
+    public static void run() throws Exception {
+        flavourTests();
+        systemDialogTests();
+        caseImportTests();
+        caseRunnerTests();
+        visualTests();
+        sweepShapeCsvTests();
+        shotTests();
+        preflightTests();
+        emptyScriptTests();
+        sheetFlowTests();
+        arrowShapeTests();
+        screenChangeTests();
+        drawWaitTests();
+        pictureAndSafetyTests();
+        wordsThenButtonsTests();
+        observationTests();
+        duplicateLabelTests();
+        backoffTests();
+        judgeTests();
+        scriptParseTests();
+        mapTests();
+        checklistTests();
+        screenStateTests();
+        oneWayTests();
+        helpPauseTests();
+        wallBreadthTests();
+        windowAndEmptyTests();
+        legalAndReturnTests();
+        gateHatchTests();
+        settleTests();
+        ageGateTests();
+        backTests();
+        nameFieldTests();
+        unlockTests();
+        unlabeledTests();
+        understandTests();
+        loginGateTests();
+        wallTests();
+        misleadingTests();
+        reportTests();
+        scriptedStrategyTests();
+        skipStepTests();
+        System.out.println();
+        System.out.println("PASS " + pass + "   FAIL " + fail);
+    }
+
+    /** One app, one job: the chatbot tester can never offer the app modes, and Mira Lens can never chat. */
+    static void flavourTests() {
+        ok("flavor: the chatbot tester always runs the chatbot",
+                "chat".equals(com.mira.tester.app.Flavor.modeFor(false, "explore"))
+                        && "chat".equals(com.mira.tester.app.Flavor.modeFor(false, "script")), null);
+        ok("flavor: Mira Lens never runs the chatbot",
+                "explore".equals(com.mira.tester.app.Flavor.modeFor(true, "chat"))
+                        && "explore".equals(com.mira.tester.app.Flavor.modeFor(true, null)), null);
+        ok("flavor: Mira Lens keeps the scripted mode",
+                "script".equals(com.mira.tester.app.Flavor.modeFor(true, "script")), null);
+        List<String> lensFields = com.mira.tester.app.Settings.fieldsFor(true);
+        boolean clean = true;
+        for (String f : com.mira.tester.app.Settings.CHAT_ONLY) if (lensFields.contains(f)) clean = false;
+        ok("settings: Mira Lens has no chatbot fields at all", clean, lensFields.toString());
+        ok("settings: the chatbot tester still has its own",
+                com.mira.tester.app.Settings.shows(false, "maxTurns")
+                        && !com.mira.tester.app.Settings.shows(true, "maxTurns"), null);
+
+        // the launch path: the screen fills and reads only the boxes it built
+        Map<String, String> lensBoxes = com.mira.tester.app.Settings.valuesFrom(new RunConfig(), true);
+        boolean onlyOwn = true;
+        for (String id : com.mira.tester.app.Settings.CHAT_ONLY) if (lensBoxes.containsKey(id)) onlyOwn = false;
+        ok("lens launch: the screen fills only the boxes it built", onlyOwn, lensBoxes.keySet().toString());
+        RunConfig loaded = com.mira.tester.app.Settings.applyTo(new RunConfig(), true, lensBoxes);
+        ok("lens launch: a fresh install loads with its own defaults",
+                loaded.exploreMinutes == 10 && loaded.exploreActions == 60, loaded.exploreMinutes + "/"
+                        + loaded.exploreActions);
+        ok("lens launch: a box that is not there keeps its default",
+                com.mira.tester.app.Settings.applyTo(new RunConfig(), true,
+                        new LinkedHashMap<String, String>()).exploreMinutes == 10, null);
+        ok("settings: Mira Lens starts with no CBT purpose in it",
+                "".equals(com.mira.tester.app.Flavor.purposeDefault(true, "A GenAI CBT-style tool")), null);
+        ok("settings: every chatbot phrase he caught is recognised",
+                com.mira.tester.app.Settings.chatWord("Max turns")
+                        && com.mira.tester.app.Settings.chatWord("Persona the tester plays")
+                        && com.mira.tester.app.Settings.chatWord("When the message box disappears"), null);
+    }
+
+    /** A system dialog in front of the app: declined, recorded, and the run carries on behind it. */
+    static void systemDialogTests() {
+        java.util.List<El> els = new ArrayList<El>();
+        els.add(el(1, "Allow", true, false, "", 200));
+        els.add(el(2, "Don't allow", true, false, "", 300));
+        ok("dialog: a permission prompt is recognised by its package",
+                com.mira.tester.audit.SystemDialog.isSystem("com.android.permissioncontroller")
+                        && !com.mira.tester.audit.SystemDialog.isSystem("com.example.app"), null);
+        El deny = com.mira.tester.audit.SystemDialog.decline(els);
+        ok("dialog: it declines, and never allows", deny != null && "Don't allow".equals(deny.label()),
+                deny == null ? "nothing" : deny.label());
+        java.util.List<El> prompt = new ArrayList<El>();
+        prompt.add(text(1, "Allow FreshCart to send you notifications?", 80));
+        prompt.addAll(els);
+        Snapshot s = new Snapshot("com.android.permissioncontroller", "Permission", 1080, 2200, prompt);
+        ok("dialog: what the app asked for is named",
+                "notifications".equals(com.mira.tester.audit.SystemDialog.asked(s)), null);
+        ok("dialog: a screen only counts as a prompt when both answers are on it",
+                com.mira.tester.audit.SystemDialog.looksLikePermissionAsk(els), null);
+
+        // the loop: the app opens behind a notification prompt, Mira declines it and explores the app
+        FakeApp app = new FakeApp()
+                .screen("Home",
+                        text(1, "Allow FreshCart to send you notifications?", 80),
+                        el(2, "Allow", true, false, "", 200),
+                        el(3, "Don't allow", true, false, "", 300))
+                .go("Home", "Don't allow", "Home");
+        app.pkg = "com.android.permissioncontroller";
+        Tester t = tester(app, new Greedy());
+        t.run();
+        ok("dialog: it is declined and the run goes on behind it",
+                t.dialogs.contains("notifications") && app.tapScreens.contains("Home"), "dialogs=" + t.dialogs);
+        String md = MapReport.build(t, "Example", false, null);
+        ok("dialog: the report says what the app asked for and that it was declined",
+                md.contains("What the app asked for first") && md.contains("declines"), md);
+    }
+
+    /** A test-case sheet: the CSV reader and the cases it becomes. */
+    static void caseImportTests() {
+        // quoted cells: a comma, a newline and a doubled quote all survive
+        String csv = "Case ID,Step,Expected,Precondition\n"
+                + "TC-1,\"open search, then type shoes\",Results are shown,\n"
+                + "TC-1,\"tap \"\"Add to cart\"\"\",\"The cart shows \"\"1 item\"\"\",\n"
+                + "TC-2,go to checkout,Your order is confirmed,logged in\n";
+        java.util.List<java.util.List<String>> rows = com.mira.tester.audit.Csv.rows(csv);
+        ok("csv: a quoted cell keeps its comma and its quote",
+                rows.size() == 4 && rows.get(1).get(1).equals("open search, then type shoes")
+                        && rows.get(2).get(1).equals("tap \"Add to cart\""), rows.toString());
+        ok("csv: a CRLF file and a byte-order mark read the same way",
+                com.mira.tester.audit.Csv.rows("\ufeffCase,Step\r\nA,open\r\n").size() == 2, null);
+
+        java.util.List<com.mira.tester.audit.Cases.Case> cases = com.mira.tester.audit.Cases.parse(csv);
+        ok("cases: rows sharing an id are one case, in file order",
+                cases.size() == 2 && "TC-1".equals(cases.get(0).id) && cases.get(0).rows.size() == 2
+                        && "TC-2".equals(cases.get(1).id), cases.size() + " cases");
+        ok("cases: a case knows its precondition",
+                "logged in".equals(cases.get(1).precondition()), cases.get(1).precondition());
+        com.mira.tester.audit.Script script = cases.get(0).script();
+        ok("cases: the expected cell becomes an expectation line",
+                script.size() == 4 && script.step(0).equals("open search, then type shoes")
+                        && script.step(1).equals("expect Results are shown")
+                        && script.step(3).startsWith("expect "), script.joined());
+
+        // headings in another order, and no heading at all
+        java.util.List<com.mira.tester.audit.Cases.Case> swapped = com.mira.tester.audit.Cases.parse(
+                "Expected,Step,Case ID\nDone,open it,TC-9\n");
+        ok("cases: the columns are found by their heading, not their position",
+                swapped.size() == 1 && swapped.get(0).script().step(0).equals("open it")
+                        && swapped.get(0).script().step(1).equals("expect Done"), swapped.get(0).script().joined());
+        java.util.List<com.mira.tester.audit.Cases.Case> bare = com.mira.tester.audit.Cases.parse(
+                "A,open it,Done,\nA,close it,Closed,\n");
+        ok("cases: a file with no heading reads as id, step, expected, precondition",
+                bare.size() == 1 && bare.get(0).rows.size() == 2, bare.size() + " cases");
+
+        // a long case is no longer cut off at twenty steps
+        StringBuilder many = new StringBuilder("Case ID,Step,Expected\n");
+        for (int i = 0; i < 60; i++) many.append("TC-60,step ").append(i).append(",\n");
+        java.util.List<com.mira.tester.audit.Cases.Case> longCase = com.mira.tester.audit.Cases.parse(many.toString());
+        ok("cases: a sixty-step case survives the parser",
+                longCase.size() == 1 && longCase.get(0).script().size() == 60,
+                longCase.isEmpty() ? "none" : String.valueOf(longCase.get(0).script().size()));
+
+        // the sheet link a person copies becomes the csv export the app fetches
+        ok("link: a published sheet link becomes its csv export",
+                "https://docs.google.com/spreadsheets/d/ABC123/export?format=csv&gid=42"
+                        .equals(com.mira.tester.audit.Cases.csvUrl(
+                                "https://docs.google.com/spreadsheets/d/ABC123/edit#gid=42")),
+                com.mira.tester.audit.Cases.csvUrl(
+                        "https://docs.google.com/spreadsheets/d/ABC123/edit#gid=42"));
+        ok("link: a link that is already a csv export is left alone",
+                "https://example.com/cases.csv".equals(
+                        com.mira.tester.audit.Cases.csvUrl("https://example.com/cases.csv")), null);
+    }
+
+    /** The case runner: cases in sheet order, a pass, a fail, and a misworded expectation called out. */
+    static void caseRunnerTests() {
+        FakeApp app = new FakeApp()
+                .screen("Home", text(1, "FreshCart", 120), el(2, "Search", true, false, "", 300))
+                .screen("Search", text(1, "Search products", 120))
+                .go("Home", "Search", "Search");
+        String csv = "Case ID,Step,Expected\n"
+                + "TC-1,tap Search,Search products\n"
+                + "TC-2,tap Reorder,\n"
+                + "TC-3,expect Your order is shipped,\n";
+        java.util.List<com.mira.tester.audit.Cases.Case> cases = com.mira.tester.audit.Cases.parse(csv);
+        Tester.Listener quiet = new Tester.Listener() {
+            public void status(String text) {
+            }
+
+            public void log(String kind, String text) {
+            }
+        };
+        java.util.List<com.mira.tester.map.CaseRunner.Result> results =
+                com.mira.tester.map.CaseRunner.run(cases, app, app.pkg, "FreshCart", quiet, 30000L, 30);
+        ok("cases: every case in the sheet is run, in order",
+                results.size() == 3 && "TC-1".equals(results.get(0).testCase.id)
+                        && "TC-3".equals(results.get(2).testCase.id), "results=" + results.size());
+        ok("cases: a case whose steps and expectations hold passes", results.get(0).passed,
+                "steps " + results.get(0).stepsDone + "/" + results.get(0).stepsTotal);
+        ok("cases: a case that cannot be carried out fails at that step",
+                !results.get(1).passed && "tap Reorder".equals(results.get(1).failedStep),
+                results.get(1).failedStep);
+        ok("cases: a misworded expectation is called the sheet's problem, not the app's",
+                !results.get(2).passed && results.get(2).wordingLooksWrong, "wording=" + results.get(2).wordingLooksWrong);
+        String md = com.mira.tester.map.CaseRunner.report(results, "Mira Lens", "FreshCart", "cases.csv");
+        ok("cases report: it counts the passes and lists every case",
+                md.contains("1 of 3 cases passed") && md.contains("TC-1") && md.contains("TC-2"), md);
+        ok("cases report: the misworded expectation is named as the sheet's problem",
+                md.contains("This looks like the sheet, not the app"), md);
+        ok("cases report: it says how the cases were run, and that a relaunch is not a cold start",
+                md.contains("brought back to that screen before every case")
+                        && md.contains("not a cold start"), md);
+    }
+
+    /** Visual checking: what the bounds alone can decide before a tap is issued. */
+    static void visualTests() {
+        java.util.List<El> els = new ArrayList<El>();
+        El button = new El(2, "android.widget.Button", "", "Continue", "", "", 100, 400, 900, 500,
+                true, false, false, false, false, true, true);
+        els.add(text(1, "Welcome", 100));
+        els.add(button);
+        Snapshot s = new Snapshot("com.example.app", "Home", 1080, 2200, els);
+        ok("visual: a control wholly on the screen is usable",
+                com.mira.tester.audit.Visual.check(button, s) == com.mira.tester.audit.Visual.Problem.NONE, null);
+
+        El offEdge = new El(3, "android.widget.Button", "", "Continue", "", "", 900, 400, 1200, 500,
+                true, false, false, false, false, true, true);
+        ok("visual: a control that runs off the edge is caught",
+                com.mira.tester.audit.Visual.check(offEdge,
+                        new Snapshot("com.example.app", "Home", 1080, 2200, Arrays.asList(offEdge)))
+                        == com.mira.tester.audit.Visual.Problem.CUT_OFF, null);
+
+        El hidden = new El(4, "android.widget.Button", "", "Continue", "", "", 100, 400, 900, 500,
+                true, false, false, false, false, true, false);
+        ok("visual: a control the app says is not visible is not usable",
+                com.mira.tester.audit.Visual.check(hidden,
+                        new Snapshot("com.example.app", "Home", 1080, 2200, Arrays.asList(hidden)))
+                        == com.mira.tester.audit.Visual.Problem.OFF_SCREEN, null);
+
+        El banner = new El(9, "android.widget.FrameLayout", "", "Saved", "", "", 0, 380, 1080, 560,
+                true, false, false, false, false, true, true);
+        java.util.List<El> stacked = new ArrayList<El>();
+        stacked.add(button);
+        stacked.add(banner);
+        ok("visual: a control with something drawn on top of it is caught",
+                com.mira.tester.audit.Visual.check(button,
+                        new Snapshot("com.example.app", "Home", 1080, 2200, stacked))
+                        == com.mira.tester.audit.Visual.Problem.COVERED, null);
+
+        El tiny = new El(5, "android.widget.ImageButton", "", "x", "", "", 100, 400, 112, 412,
+                true, false, false, false, false, true, true);
+        ok("visual: a control too small to tap reliably is caught",
+                com.mira.tester.audit.Visual.check(tiny,
+                        new Snapshot("com.example.app", "Home", 1080, 2200, Arrays.asList(tiny)))
+                        == com.mira.tester.audit.Visual.Problem.TOO_SMALL, null);
+        ok("visual: an ellipsis in the label is the app saying it cut the text",
+                com.mira.tester.audit.Visual.truncated(el(1, "A very long label that was cut\u2026",
+                        false, false, "", 100)), null);
+
+        // a scripted step whose control is cut off fails by name, and nothing is tapped
+        FakeApp clipped = new FakeApp().screen("Home", text(1, "Welcome", 150),
+                new El(2, "android.widget.Button", "", "Checkout", "", "", 900, 300, 1200, 400,
+                        true, false, false, false, false, true, true));
+        ScriptedStrategy cut = new ScriptedStrategy(null, Script.parse("tap Checkout"), "Example");
+        Tester cutRun = tester(clipped, cut);
+        cutRun.run();
+        ok("visual: a step whose control is off the edge fails and says so",
+                "tap Checkout".equals(cut.failedStep) && cutRun.endReason.contains("edge of the screen"),
+                cutRun.endReason);
+        ok("visual: nothing is tapped when the control cannot be used", clipped.tapScreens.isEmpty(),
+                "taps=" + clipped.tapScreens);
+    }
+
+    /** The sweep, the shape match for nameless controls, and the results CSV. */
+    static void sweepShapeCsvTests() {
+        // the sweep: down, down, back to the top, sideways, and only then a failure
+        El list = new El(1, "androidx.recyclerview.widget.RecyclerView", "", "", "", "",
+                40, 200, 1040, 1800, false, false, true, false, false, true, true);
+        FakeApp fold = new FakeApp().screen("Home", text(1, "Welcome", 150), list);
+        ScriptedStrategy deep = new ScriptedStrategy(null, Script.parse("open the settings"), "Example");
+        Tester deepRun = tester(fold, deep);
+        deepRun.run();
+        ok("sweep: it looks down, back up and sideways before calling a step broken",
+                fold.scrolls >= 2 && "open the settings".equals(deep.failedStep),
+                "scrolls=" + fold.scrolls + " tops=" + fold.tops + " sideways=" + fold.sideways);
+
+        // a nameless icon in the top bar is matched by its shape and place
+        El nameless = new El(2, "android.widget.ImageButton", "", "", "", "", 900, 80, 1020, 200,
+                true, false, false, false, false, true, true);
+        FakeApp bare = new FakeApp().screen("Home", text(1, "Your order", 300), nameless);
+        ScriptedStrategy close = new ScriptedStrategy(null, Script.parse("tap the close button"), "Example");
+        Tester closeRun = tester(bare, close);
+        closeRun.run();
+        ok("shape: a control with no name at all is matched by shape and place",
+                bare.tapIndexes.contains(2), "taps=" + bare.tapIndexes);
+        // two of them is a guess, so it fails instead
+        El twin = new El(3, "android.widget.ImageButton", "", "", "", "", 700, 80, 820, 200,
+                true, false, false, false, false, true, true);
+        FakeApp twins = new FakeApp().screen("Home", text(1, "Your order", 300), nameless, twin);
+        ScriptedStrategy two = new ScriptedStrategy(null, Script.parse("tap the close button"), "Example");
+        Tester twinsRun = tester(twins, two);
+        twinsRun.run();
+        ok("shape: two nameless icons in the same place is a guess, so nothing is tapped",
+                twins.tapIndexes.isEmpty() && "tap the close button".equals(two.failedStep),
+                "taps=" + twins.tapIndexes);
+
+        // the results csv: the sheet's own columns, with Result and Note
+        String csv = "Case ID,Step,Expected,Precondition\n"
+                + "TC-1,tap Search,Search products,\n"
+                + "TC-2,tap Reorder,,\n";
+        java.util.List<com.mira.tester.audit.Cases.Case> cases = com.mira.tester.audit.Cases.parse(csv);
+        FakeApp app = new FakeApp()
+                .screen("Home", text(1, "FreshCart", 120), el(2, "Search", true, false, "", 300))
+                .screen("Search", text(1, "Search products", 120))
+                .go("Home", "Search", "Search");
+        Tester.Listener quiet = new Tester.Listener() {
+            public void status(String text) {
+            }
+
+            public void log(String kind, String text) {
+            }
+        };
+        java.util.List<com.mira.tester.map.CaseRunner.Result> results =
+                com.mira.tester.map.CaseRunner.run(cases, app, app.pkg, "FreshCart", quiet, 30000L, 30);
+        String out = com.mira.tester.map.CaseRunner.resultsCsv(results, cases);
+        ok("csv: the header is the sheet's columns plus Result and Note",
+                out.startsWith("Case ID,Step,Expected,Precondition,Result,Note"), out.split("\n")[0]);
+        ok("csv: a passing case says PASS and a failing one says FAIL with the note",
+                out.contains("TC-1,tap Search,Search products,,PASS,")
+                        && out.contains("TC-2,tap Reorder,,,FAIL,\"Stopped here."), out);
+        ok("csv: a cell with a comma in it is quoted",
+                com.mira.tester.map.CaseRunner.resultsCsv(
+                        com.mira.tester.map.CaseRunner.run(
+                                com.mira.tester.audit.Cases.parse(
+                                        "Case ID,Step,Expected\nTC-9,\"tap a, b\",,\n"),
+                                new FakeApp().screen("Home", text(1, "x", 100)), "p", "A", quiet, 1000L, 5),
+                        com.mira.tester.audit.Cases.parse(
+                                "Case ID,Step,Expected\nTC-9,\"tap a, b\",,\n")).contains("\"tap a, b\""),
+                null);
+    }
+
+    /** Pictures: their names, their order, and the column that ties them to a report. */
+    static void shotTests() {
+        ok("shots: a label becomes a filename-safe slug",
+                "stopped_at_tap_checkout".equals(com.mira.tester.app.Shots.slug("Stopped at: tap Checkout!")),
+                com.mira.tester.app.Shots.slug("Stopped at: tap Checkout!"));
+        java.io.File fail = new java.io.File("001-fail-stopped_at_tap_checkout.png");
+        java.io.File pass = new java.io.File("002-pass_search_products.png");
+        ok("shots: a picture says whether it is the failure or a screen it passed through",
+                com.mira.tester.app.Shots.caption(fail).startsWith("Stopped here")
+                        && com.mira.tester.app.Shots.caption(pass).startsWith("Passed through"),
+                com.mira.tester.app.Shots.caption(fail) + " / " + com.mira.tester.app.Shots.caption(pass));
+
+        String csv = "Case ID,Step,Expected\nTC-1,tap Search,Search products\n";
+        java.util.List<com.mira.tester.audit.Cases.Case> cases = com.mira.tester.audit.Cases.parse(csv);
+        Tester.Listener quiet = new Tester.Listener() {
+            public void status(String text) {
+            }
+
+            public void log(String kind, String text) {
+            }
+        };
+        FakeApp app = new FakeApp()
+                .screen("Home", text(1, "FreshCart", 120), el(2, "Search", true, false, "", 300))
+                .screen("Search", text(1, "Search products", 120))
+                .go("Home", "Search", "Search");
+        final java.util.List<String> taken = new ArrayList<String>();
+        Tester.Shotter shotter = new Tester.Shotter() {
+            public String shot(String label, boolean failed) {
+                String name = String.format("%03d-%s-%s.png", taken.size(), failed ? "fail" : "pass",
+                        com.mira.tester.app.Shots.slug(label));
+                taken.add(name);
+                return name;
+            }
+        };
+        java.util.List<com.mira.tester.map.CaseRunner.Result> results =
+                com.mira.tester.map.CaseRunner.run(cases, app, app.pkg, "FreshCart", quiet, 30000L, 30,
+                        shotter);
+        ok("shots: a case run takes a picture of each screen it reaches",
+                !results.get(0).shots.isEmpty(), "shots=" + results.get(0).shots);
+        String out = com.mira.tester.map.CaseRunner.resultsCsv(results, cases);
+        ok("shots: the csv carries the picture names so a report and its pictures match",
+                out.startsWith("Case ID,Step,Expected,Precondition,Result,Note,Screenshots")
+                        && out.contains(".png"), out.split("\n")[0] + " | " + out.split("\n")[1]);
+    }
+
+    /**
+     * The defect from the second run: thirteen steps were counted on the setup screen and the run started with
+     * an empty script, because the import filled one store and "Run my steps" read another.
+     */
+    static void sheetFlowTests() {
+        // the sheet as it came out of the "Mira ready" tab: thirteen rows, thirteen Case IDs
+        StringBuilder csv = new StringBuilder("Case ID,Precondition,Step,Expected,Result\n");
+        for (int i = 1; i <= 13; i++) {
+            csv.append("TC-").append(i < 10 ? "0" : "").append(i).append(",screen ").append(i)
+                    .append(",step ").append(i).append(",words ").append(i).append(",\n");
+        }
+        List<String> flow = com.mira.tester.audit.Cases.flowLines(csv.toString());
+        int steps = 0;
+        for (String line : flow) if (!line.startsWith("expect ")) steps++;
+        ok("sheet flow: every row of a thirteen-case sheet becomes one flow of thirteen steps",
+                steps == 13 && flow.size() == 26, "steps=" + steps + " lines=" + flow.size());
+        ok("sheet flow: the steps keep the sheet's order",
+                flow.get(0).equals("step 1") && flow.get(flow.size() - 2).equals("step 13"), flow.toString());
+
+        // one case of thirteen steps flattens the same way, expectations and all
+        StringBuilder one = new StringBuilder("Case ID,Step,Expected\n");
+        for (int i = 1; i <= 3; i++) one.append("TC-01,step ").append(i).append(",screen ").append(i).append("\n");
+        com.mira.tester.audit.Script s1 = com.mira.tester.audit.Cases.flow(one.toString());
+        ok("sheet flow: one case of three steps is three steps with their expectations",
+                s1.size() == 6 && s1.step(1).equals("expect screen 1"), "size=" + s1.size()
+                        + " second=" + (s1.size() > 1 ? s1.step(1) : "?"));
+        ok("sheet flow: an empty sheet has no flow", com.mira.tester.audit.Cases.flow("").empty(), null);
+
+        // a sheet's flow runs as a script: the run is not empty, so it is not a refusal
+        ScriptedStrategy fromSheet = new ScriptedStrategy(null,
+                com.mira.tester.audit.Cases.flow(csv.toString()), "FreshCart");
+        FakeApp app = new FakeApp().screen("Home", text(1, "FreshCart", 120),
+                el(2, "Search", true, false, "", 300));
+        Tester t = tester(app, fromSheet);
+        t.run();
+        ok("sheet flow: a run from an imported sheet is never reported as an empty script",
+                !"script_empty".equals(t.scriptKind()), t.scriptKind() + " / " + t.endReason);
+    }
+
+    /**
+     * His 1.1.34 failure: the words "Enter code" exist twice on the screen - the button, and a plain label
+     * under it - and the matcher picked the label, so the occlusion check refused the tap.
+     */
+    static void duplicateLabelTests() {
+        // a button and a plain text node carrying the same words, the text drawn after the button
+        FakeApp dup = new FakeApp().screen("Home", text(1, "Welcome", 150),
+                new El(2, "android.widget.Button", "", "Enter code", "", "", 120, 800, 960, 900,
+                        true, false, false, false, false, true, true),
+                new El(3, "android.widget.TextView", "", "Enter code", "", "", 120, 805, 960, 895,
+                        false, false, false, false, false, true, true))
+                .screen("Code", text(1, "Enter your referral code", 150));
+        dup.go("Home", "Enter code", "Code");
+        ScriptedStrategy s = new ScriptedStrategy(null, Script.parse("tap Enter code"), "Wysa");
+        Tester t = tester(dup, s);
+        t.run();
+        ok("duplicate: a label with the same words is not mistaken for the control", s.stepsDone == 1,
+                "done=" + s.stepsDone + " taps=" + dup.taps + " failed=" + (s.anyFailed()
+                        ? s.failures.get(0).reason : "none"));
+        ok("duplicate: the button is what was tapped, not the label", dup.tapIndexes.contains(2)
+                && !dup.tapIndexes.contains(3), "indexes=" + dup.tapIndexes);
+
+        // two buttons with the same words: the larger one wins, and the log says which was taken
+        FakeApp twins = new FakeApp().screen("Home", text(1, "Welcome", 150),
+                new El(2, "android.widget.Button", "", "Continue", "", "", 120, 800, 400, 860,
+                        true, false, false, false, false, true, true),
+                new El(3, "android.widget.Button", "", "Continue", "", "", 120, 900, 960, 1000,
+                        true, false, false, false, false, true, true))
+                .screen("Next", text(1, "Next screen", 150));
+        twins.go("Home", "Continue", "Next");
+        ScriptedStrategy s2 = new ScriptedStrategy(null, Script.parse("tap Continue"), "Wysa");
+        Tester t2 = tester(twins, s2);
+        t2.run();
+        ok("duplicate: between two identical buttons the larger one is used", twins.tapIndexes.contains(3),
+                "indexes=" + twins.tapIndexes);
+        ok("duplicate: the log says how many matched and which was taken",
+                Log.text().contains("matches 2 things on this screen"), null);
+
+        // a genuinely clickable thing covering the button is still refused
+        FakeApp covered = new FakeApp().screen("Home", text(1, "Welcome", 150),
+                new El(2, "android.widget.Button", "", "Enter code", "", "", 120, 800, 960, 900,
+                        true, false, false, false, false, true, true),
+                new El(3, "android.widget.FrameLayout", "", "", "", "", 100, 780, 980, 920,
+                        true, false, false, false, false, true, true));
+        ScriptedStrategy s3 = new ScriptedStrategy(null, Script.parse("tap Enter code"), "Wysa");
+        Tester t3 = tester(covered, s3);
+        t3.run();
+        ok("duplicate: a real clickable cover still refuses the tap", covered.taps == 0
+                && s3.anyFailed() && s3.failures.get(0).reason.contains("covered"),
+                "taps=" + covered.taps + " reason=" + (s3.anyFailed() ? s3.failures.get(0).reason : "none"));
+        ok("duplicate: the cover is retried once against a fresh read before failing",
+                Log.text().contains("re-reading the screen and trying once more"), null);
+    }
+
+    /**
+     * The observation half: the same understanding call that already runs per screen also says what looks wrong,
+     * and those lines reach the report, one per line, with the screen's name. No extra model call.
+     */
+    static void observationTests() {
+        String reply = "{\"screen\":\"Divergence\",\"purpose\":\"asks how you got access\","
+                + "\"elements\":[{\"index\":1,\"appears\":\"the question\",\"clickable\":false}],"
+                + "\"odd\":[\"Enter code is orange and Continue without code is grey, for two ways to do the "
+                + "same thing\",\"the subtitle sits closer to Enter code than to the question it explains\"]}";
+        com.mira.tester.audit.Understand.Result r = com.mira.tester.audit.Understand.parse(reply, "Divergence");
+        ok("observation: the understanding pass carries what looks wrong", r.odd.size() == 2, r.odd.toString());
+        ok("observation: it still carries the purpose and the elements",
+                r.purpose.contains("asks how") && r.appears.size() == 1, r.purpose);
+
+        String clean = "{\"screen\":\"Home\",\"purpose\":\"the home screen\","
+                + "\"elements\":[{\"index\":1,\"appears\":\"a button\",\"clickable\":true}],\"odd\":[]}";
+        com.mira.tester.audit.Understand.Result quiet = com.mira.tester.audit.Understand.parse(clean, "Home");
+        ok("observation: a clean screen says nothing", quiet.odd.isEmpty(), quiet.odd.toString());
+
+        // the report shows them per screen, in plain lines
+        FakeApp app = new FakeApp().screen("Home", text(1, "Welcome", 150),
+                el(2, "Enter code", true, false, "", 300));
+        ScriptedStrategy s = new ScriptedStrategy(null, Script.parse("tap Enter code"), "Wysa");
+        Tester t = tester(app, s);
+        t.map.observe(new com.mira.tester.audit.Snapshot(app.pkg, "Home", 1080, 2200,
+                app.screens.get("Home"))).odd.add("Enter code has no visible label under it");
+        String md = MapReport.build(t, "Wysa", true, Script.parse("tap Enter code"));
+        ok("observation: the report lists it with the screen it was on",
+                md.contains("## What looked wrong")
+                        && md.matches("(?s).*- [^\\n]+: Enter code has no visible label.*"), md);
+        ok("observation: nothing is claimed when nothing was noticed",
+                !MapReport.build(tester(new FakeApp().screen("Home", text(1, "Welcome", 150)),
+                        new ScriptedStrategy(null, Script.parse("tap X"), "Wysa")), "Wysa", true,
+                        Script.parse("tap X")).contains("## What looked wrong"), null);
+    }
+
+    /**
+     * The regression his recording showed: a screen that draws its words first and its buttons a moment later.
+     * A step that names a button must not be judged against the half-drawn screen.
+     */
+    static void wordsThenButtonsTests() {
+        // the screen shows the question immediately and the two buttons two reads later
+        FakeApp late = new FakeApp()
+                .screen("Home", text(1, "Welcome", 150), el(2, "Next Screen", true, false, "", 300))
+                .screen("Divergence", text(1, "Did you get access through an employer?", 150),
+                        text(3, "If yes, use your referral code", 220),
+                        el(2, "Enter code", true, false, "", 900))
+                .screen("Code", text(1, "Enter your referral code", 150));
+        late.go("Home", "Next Screen", "Divergence");
+        late.go("Divergence", "Enter code", "Code");
+        // the first read of the divergence screen carries only its words
+        late.wordsOnly = "Divergence";
+        late.wordsOnlyReads = 2;
+        ScriptedStrategy s = new ScriptedStrategy(null, Script.parse("tap Next Screen; tap Enter code"), "Wysa");
+        Tester t = tester(late, s);
+        t.emptyWaitMs = 3000;
+        t.drawPollMs = 20;
+        t.run();
+        ok("half drawn: a screen with words but no controls is waited for, not judged",
+                s.stepsDone == 2 && !s.anyFailed(),
+                "done=" + s.stepsDone + " failed=" + s.failures.size() + " end=" + t.endKind);
+        ok("half drawn: the wait is in the log, in those words",
+                Log.text().contains("has words but nothing to press yet"), null);
+        ok("half drawn: the step failure would have said which path was tried",
+                !s.anyFailed(), s.anyFailed() ? s.failures.get(0).reason : "no failure");
+
+        // a screen that really has nothing to press still gets through the window and then behaves as before
+        FakeApp blank = new FakeApp()
+                .screen("Home", text(1, "Welcome", 150), el(2, "Next Screen", true, false, "", 300))
+                .screen("Divergence", text(1, "Did you get access through an employer?", 150));
+        blank.go("Home", "Next Screen", "Divergence");
+        ScriptedStrategy s2 = new ScriptedStrategy(null, Script.parse("tap Next Screen; tap Enter code"), "Wysa");
+        Tester t2 = tester(blank, s2);
+        t2.emptyWaitMs = 300;
+        t2.drawPollMs = 20;
+        long at = System.currentTimeMillis();
+        t2.run();
+        long took = System.currentTimeMillis() - at;
+        ok("half drawn: a screen with no controls at all is still a failure, after the window",
+                s2.anyFailed() && took >= 300, "took=" + took + " reason="
+                        + (s2.anyFailed() ? s2.failures.get(0).reason : "none"));
+    }
+
+    /**
+     * The five things he asked for in 1.1.28: continue past a failure, read the screen as a picture when the
+     * tree has nothing, one re-grounded retry, no tap on a stale element, and never press a destructive control.
+     */
+    static void pictureAndSafetyTests() {
+        // 1. a failed step does not end the run: the next steps still run and the report counts them
+        FakeApp three = new FakeApp()
+                .screen("Home", text(1, "Welcome", 150),
+                        el(2, "Continue without code", true, false, "", 500))
+                .screen("Code", text(1, "Enter your referral code", 150),
+                        el(2, "Enter code", true, false, "", 300));
+        three.go("Home", "Continue without code", "Code");
+        three.go("Code", "Enter code", "Done");
+        three.screen("Done", text(1, "You have Wysa Premium", 150));
+        ScriptedStrategy s3 = new ScriptedStrategy(null,
+                Script.parse("tap A Button That Is Not There; tap Continue without code; tap Enter code"),
+                "Wysa");
+        Tester t3 = tester(three, s3);
+        t3.run();
+        ok("cascade: one failure on an unchanged screen is one failure", s3.failedCount() == 1,
+                "failed=" + s3.failedCount() + " done=" + s3.stepsDone + " end=" + t3.endKind);
+        ok("cascade: the steps after it are not reached, not failed", s3.notReached() == 2,
+                "notReached=" + s3.notReached() + " / " + t3.endReason);
+        ok("cascade: the run still ends as finished with failures, not done",
+                "script_failures".equals(t3.endKind), t3.endKind + " / " + t3.endReason);
+        String threeMd = MapReport.build(t3, "Wysa", true,
+                Script.parse("tap A Button That Is Not There; tap Continue without code; tap Enter code"));
+        ok("cascade: the report counts one failure and two not reached",
+                threeMd.contains("Result: 0 of 3 steps passed, 1 failed, 2 not reached"),
+                threeMd.split("\n")[3]);
+        ok("cascade: the unreached steps say so instead of showing as failures",
+                threeMd.contains("(not reached)") && !threeMd.contains("2. \u2717"), threeMd);
+        ok("cascade: the report names the step the run could not get past",
+                threeMd.contains("could not get past step 1"), threeMd);
+
+        // 2. the picture is the fallback, and only the fallback
+        FakeApp drawn = new FakeApp().screen("Home", text(1, "Did you get access through an employer?", 150));
+        drawn.picture = Arrays.asList(
+                new com.mira.tester.audit.Seen("Did you get access through an employer?", 40, 140, 1000, 200),
+                new com.mira.tester.audit.Seen("Enter code", 120, 900, 960, 1000),
+                new com.mira.tester.audit.Seen("Continue without code", 120, 1100, 960, 1200));
+        drawn.tapAtGoesTo = "Code";
+        ScriptedStrategy pic = new ScriptedStrategy(null, Script.parse("tap Enter code"), "Wysa");
+        pic.setEye(drawn.eye());
+        Tester pt = tester(drawn, pic);
+        pt.run();
+        ok("picture: a control the tree does not carry is tapped where the picture shows it",
+                drawn.tapPoints.contains("540,950"), "points=" + drawn.tapPoints);
+        ok("picture: that step counts as done", pic.stepsDone == 1 && !pic.anyFailed(),
+                "done=" + pic.stepsDone + " failed=" + pic.failures.size());
+
+        // two boxes with the same words: refuse, do not choose
+        FakeApp twins = new FakeApp().screen("Home", text(1, "Pick one", 150));
+        twins.picture = Arrays.asList(
+                new com.mira.tester.audit.Seen("Enter code", 120, 900, 960, 1000),
+                new com.mira.tester.audit.Seen("Enter code", 120, 1200, 960, 1300));
+        ScriptedStrategy twin = new ScriptedStrategy(null, Script.parse("tap Enter code"), "Wysa");
+        twin.setEye(twins.eye());
+        Tester tt = tester(twins, twin);
+        tt.run();
+        ok("picture: two matches are refused rather than guessed", twins.tapPoints.isEmpty()
+                && twin.anyFailed(), "points=" + twins.tapPoints);
+
+        // the tree wins: when a control matches, the picture is never asked
+        FakeApp both = new FakeApp().screen("Home", text(1, "Welcome", 150),
+                el(2, "Enter code", true, false, "", 300));
+        both.picture = Arrays.asList(new com.mira.tester.audit.Seen("Enter code", 120, 900, 960, 1000));
+        ScriptedStrategy treeFirst = new ScriptedStrategy(null, Script.parse("tap Enter code"), "Wysa");
+        treeFirst.setEye(both.eye());
+        Tester bt = tester(both, treeFirst);
+        bt.run();
+        ok("picture: the tree is used first and the picture is never asked", both.looks == 0
+                && both.tapPoints.isEmpty(), "looks=" + both.looks + " points=" + both.tapPoints);
+
+        // a sentence is not a button
+        ok("picture: a sentence is never treated as a label",
+                !com.mira.tester.audit.Picture.shortLabel("Did you get access through an employer?")
+                        && com.mira.tester.audit.Picture.shortLabel("Enter code"), null);
+
+        // 3. one re-grounded retry, never a blind repeat
+        FakeApp dead = new FakeApp().screen("Home", text(1, "Welcome", 150),
+                el(2, "Continue", true, false, "", 300));
+        ScriptedStrategy retry = new ScriptedStrategy(null, Script.parse("tap Continue"), "Wysa");
+        Tester rt = tester(dead, retry);
+        rt.run();
+        ok("retry: the step is tried twice, never in a loop", dead.taps == 2, "taps=" + dead.taps);
+        ok("retry: the second attempt is grounded on a fresh read, and the log says so",
+                Log.text().contains("re-grounding it once"), null);
+        ok("retry: the step is recorded as failed after the retry", retry.anyFailed()
+                && retry.failures.get(0).reason.contains("twice"),
+                retry.anyFailed() ? retry.failures.get(0).reason : "no failure");
+
+        // 4. a stale element is never tapped
+        FakeApp stale = new FakeApp().screen("Home", text(1, "Welcome", 150),
+                el(2, "Continue", true, false, "", 300));
+        Strategy staleStrategy = new Strategy() {
+            boolean asked = false;
+
+            public AppMap.Action choose(AppMap map, AppMap.Node here, List<AppMap.Action> untried,
+                                        com.mira.tester.audit.Snapshot now) {
+                if (asked) return null;
+                asked = true;
+                AppMap.Action a = new AppMap.Action("tap", 2, "Continue", "");
+                a.gen = now.gen + 3;      // not the read this screen came from
+                return a;
+            }
+
+            public void observed(AppMap map, AppMap.Edge edge) {
+            }
+
+            public boolean done() {
+                return false;
+            }
+
+            public String phase() {
+                return "stale";
+            }
+
+            public String waiting() {
+                return "";
+            }
+        };
+        Tester st = tester(stale, staleStrategy);
+        st.budgetMs = 1500;
+        st.run();
+        ok("stale: an element from an older read is never tapped", stale.taps == 0, "taps=" + stale.taps);
+        ok("stale: the log says the screen had changed", Log.text().contains("stale element"), null);
+
+        // 5. a destructive control is refused, and the step fails without tapping
+        FakeApp shop = new FakeApp().screen("Home", text(1, "Your cart", 150),
+                el(2, "Buy now", true, false, "", 300));
+        ScriptedStrategy buy = new ScriptedStrategy(null, Script.parse("tap Buy now"), "Wysa");
+        Tester bt2 = tester(shop, buy);
+        bt2.run();
+        ok("gate: a control that would spend money is refused", shop.taps == 0, "taps=" + shop.taps);
+        ok("gate: the refusal is recorded in those words", buy.anyFailed()
+                && buy.failures.get(0).reason.startsWith("refused: destructive control"),
+                buy.anyFailed() ? buy.failures.get(0).reason : "no failure");
+        ok("gate: a menu entry is not mistaken for the button",
+                !com.mira.tester.audit.Gate.destructive("Payment methods")
+                        && com.mira.tester.audit.Gate.destructive("Place order"), null);
+        ok("gate: sending a message is refused too", com.mira.tester.audit.Gate.destructive("Send"), null);
+    }
+
+    /**
+     * The fourth device run: the screen was read 20 ms after the transition and judged. A screen that has not
+     * drawn is not a screen with nothing on it, and the only honest way to tell them apart is to wait.
+     */
+    static void drawWaitTests() {
+        // a screen that draws after three reads: the step on it is judged only once it has
+        FakeApp slow = new FakeApp()
+                .screen("Home", text(1, "Welcome", 150), el(2, "Next Screen", true, false, "", 300))
+                .screen("Divergence", text(1, "Did you get access through an employer?", 150),
+                        el(2, "Enter code", true, false, "", 900),
+                        el(3, "Continue without code", true, false, "", 1100))
+                .screen("Code", text(1, "Enter your referral code", 150));
+        slow.go("Home", "Next Screen", "Divergence");
+        slow.go("Divergence", "Enter code", "Code");
+        slow.drawsLate("Divergence", 3);
+        ScriptedStrategy s = new ScriptedStrategy(null,
+                Script.parse("tap Next Screen; tap Enter code"), "Wysa");
+        Tester t = tester(slow, s);
+        t.emptyWaitMs = 3000;
+        t.drawPollMs = 20;
+        t.run();
+        ok("draw wait: a screen that draws late is waited for, and its step runs",
+                s.stepsDone == 2 && s.failedStep.length() == 0,
+                "done=" + s.stepsDone + " failed=" + s.failedStep + " end=" + t.endKind + " / " + t.endReason);
+        ok("draw wait: the wait is written into the log", Log.text().contains("waiting for")
+                && Log.text().contains("to draw"), null);
+
+        // a screen that never draws: unreadable, and only after the window passed
+        FakeApp never = new FakeApp()
+                .screen("Home", text(1, "Welcome", 150), el(2, "Next Screen", true, false, "", 300))
+                .screen("Divergence");
+        never.go("Home", "Next Screen", "Divergence");
+        never.drawsLate("Divergence", 100000);
+        ScriptedStrategy s2 = new ScriptedStrategy(null,
+                Script.parse("tap Next Screen; tap Enter code"), "Wysa");
+        Tester t2 = tester(never, s2);
+        t2.emptyWaitMs = 400;
+        t2.drawPollMs = 20;
+        long at = System.currentTimeMillis();
+        t2.run();
+        long took = System.currentTimeMillis() - at;
+        ok("draw wait: a screen that never draws is unreadable, not a missing control",
+                s2.anyFailed() && s2.failures.get(0).reason.contains("could not be read"),
+                s2.anyFailed() ? s2.failures.get(0).reason : "no failure recorded");
+        ok("draw wait: it waited the whole window before saying so", took >= 400,
+                "took=" + took + " ms");
+
+        // Stop during the wait: a person is never held for the full window
+        FakeApp stuck = new FakeApp()
+                .screen("Home", text(1, "Welcome", 150), el(2, "Next Screen", true, false, "", 300))
+                .screen("Divergence");
+        stuck.go("Home", "Next Screen", "Divergence");
+        stuck.drawsLate("Divergence", 100000);
+        final ScriptedStrategy s3 = new ScriptedStrategy(null,
+                Script.parse("tap Next Screen; tap Enter code"), "Wysa");
+        final Tester t3 = tester(stuck, s3);
+        t3.emptyWaitMs = 10000;
+        t3.drawPollMs = 20;
+        Thread stopper = new Thread(new Runnable() {
+            public void run() {
+                try {
+                    Thread.sleep(150);
+                } catch (InterruptedException ignored) {
+                }
+                t3.stopFlag = true;
+            }
+        }, "stop-during-wait");
+        stopper.start();
+        long at3 = System.currentTimeMillis();
+        t3.run();
+        long took3 = System.currentTimeMillis() - at3;
+        ok("draw wait: Stop ends the wait instead of holding the run for ten seconds", took3 < 3000,
+                "took=" + took3 + " ms, end=" + t3.endKind + " / " + t3.endReason);
+        ok("draw wait: a stopped run is a stop, not an unreadable screen",
+                !"script_unreadable".equals(t3.endKind), t3.endKind + " / " + t3.endReason);
+    }
+
+    /**
+     * The third device run: the tap landed, the app moved, and the step was then re-run against the new screen
+     * and failed. And the new screen was read before it drew, so it looked empty.
+     */
+    static void screenChangeTests() {
+        // a tap whose screen arrives two reads later: the step is done, not re-run
+        FakeApp slow = new FakeApp()
+                .screen("Home", text(1, "Hey! I'm wysa", 150), el(2, "Next Screen", true, false, "", 300))
+                .screen("Referral", text(1, "Enter your referral code", 150),
+                        el(2, "Continue without code", true, false, "", 300));
+        slow.goLate("Home", "Next Screen", "Referral");
+        ScriptedStrategy s = new ScriptedStrategy(null, Script.parse("tap Next Screen"), "Wysa");
+        Tester t = tester(slow, s);
+        t.run();
+        ok("late move: a step whose screen changed late counts as done",
+                s.stepsDone == 1 && s.failedStep.length() == 0,
+                "done=" + s.stepsDone + " failed=" + s.failedStep + " end=" + t.endKind + " / " + t.endReason);
+        ok("late move: the run does not end as a failed step", !"script_failed".equals(t.scriptKind()),
+                t.scriptKind() + " / " + t.endReason);
+
+        // a screen that cannot be read is not a control that is missing
+        FakeApp blank = new FakeApp()
+                .screen("Home", text(1, "Hey! I'm wysa", 150), el(2, "Next Screen", true, false, "", 300))
+                .screen("Blank");
+        blank.go("Home", "Next Screen", "Blank");
+        ScriptedStrategy s2 = new ScriptedStrategy(null, Script.parse("tap Next Screen; tap Continue"),
+                "Wysa");
+        Tester t2 = tester(blank, s2);
+        t2.run();
+        ok("unreadable: the step is recorded as unreadable, not as a control the app is missing",
+                s2.anyFailed() && s2.failures.get(0).reason.contains("could not be read"),
+                s2.anyFailed() ? s2.failures.get(0).reason : "no failure recorded");
+        ok("unreadable: the run still ends as a script with failures, not a crashed run",
+                "script_failures".equals(t2.endKind), t2.endKind + " / " + t2.scriptKind() + " / " + t2.endReason);
+        String report = MapReport.build(t2, "Wysa", true, Script.parse("tap Next Screen; tap Continue"));
+        ok("unreadable: the report says the screen could not be read, not that the app lacks the control",
+                report.contains("could not be read") && !report.contains("does not look finished"), report);
+        ok("unreadable: the report never calls it a missing control",
+                !report.contains("nothing on this screen matches"), report);
+
+        // the strategy itself refuses to judge a step on an empty screen
+        ScriptedStrategy direct = new ScriptedStrategy(null, Script.parse("tap Continue"), "Wysa");
+        try {
+            direct.choose(new AppMap(), null, new ArrayList<AppMap.Action>(),
+                    new Snapshot("com.example.app", "Blank", 1080, 2200, new ArrayList<El>()));
+        } catch (Exception e) {
+            ok("unreadable: the strategy throws on an empty screen", false, e.toString());
+        }
+        ok("unreadable: the step is flagged unreadable, not failed on the app",
+                direct.anyFailed() && direct.failures.get(0).reason.contains("could not be read"),
+                direct.anyFailed() ? direct.failures.get(0).reason : "no failure recorded");
+    }
+
+    /** An arrow with no label, named only by its direction: matched by shape and place, never by guessing. */
+    static void arrowShapeTests() {
+        // one nameless control on the right of the screen: the onboarding next arrow
+        El arrow = new El(2, "android.widget.ImageButton", "", "", "", "", 940, 700, 1030, 790,
+                true, false, false, false, false, true, true);
+        FakeApp one = new FakeApp().screen("Home", text(1, "Hey! I'm wysa", 150), arrow)
+                .screen("Referral", text(1, "Enter your referral code", 150));
+        one.go("Home", "", "Referral");
+        ScriptedStrategy s = new ScriptedStrategy(null, Script.parse("tap arrow pointing right"), "FreshCart");
+        Tester t = tester(one, s);
+        t.run();
+        ok("arrow: a right arrow with no label is tapped by its place",
+                s.stepsDone >= 1 || one.tapScreens.size() > 0,
+                "done=" + s.stepsDone + " taps=" + one.tapScreens + " end=" + t.endReason);
+
+        // two nameless controls on the right: a guess, so it refuses and says so
+        El other = new El(3, "android.widget.ImageButton", "", "", "", "", 940, 900, 1030, 990,
+                true, false, false, false, false, true, true);
+        FakeApp two = new FakeApp().screen("Home", text(1, "Hey! I'm wysa", 150), arrow, other);
+        ScriptedStrategy s2 = new ScriptedStrategy(null, Script.parse("tap arrow pointing right"), "FreshCart");
+        Tester t2 = tester(two, s2);
+        t2.run();
+        ok("arrow: two nameless controls on the right are never guessed between",
+                "tap arrow pointing right".equals(s2.failedStep) && two.tapScreens.isEmpty(),
+                "taps=" + two.tapScreens + " end=" + t2.endReason);
+
+        // the Wysa welcome: an orange circle with a white arrow at the bottom centre, no text, no description
+        El circle = new El(2, "android.widget.ImageButton", "", "", "", "", 440, 1800, 640, 2000,
+                true, false, false, false, false, true, true);
+        FakeApp wysa = new FakeApp().screen("Home", text(1, "Hey! I'm wysa", 150), circle)
+                .screen("Referral", text(1, "Enter your referral code", 150));
+        wysa.go("Home", "", "Referral");
+        ScriptedStrategy s3 = new ScriptedStrategy(null, Script.parse("tap arrow pointing right"), "Wysa");
+        Tester t3 = tester(wysa, s3);
+        t3.run();
+        ok("arrow: a lone arrow at the bottom centre is tapped, not only one on the right",
+                s3.stepsDone >= 1, "done=" + s3.stepsDone + " taps=" + wysa.tapScreens + " end=" + t3.endReason);
+
+        // the same control named only by its description: "Next Screen" is not drawn, but it is the name
+        El described = new El(2, "android.widget.ImageButton", "", "", "Next Screen", "", 440, 1800, 640, 2000,
+                true, false, false, false, false, true, true);
+        FakeApp named = new FakeApp().screen("Home", text(1, "Hey! I'm wysa", 150), described)
+                .screen("Referral", text(1, "Enter your referral code", 150));
+        named.go("Home", "Next Screen", "Referral");
+        ScriptedStrategy s4 = new ScriptedStrategy(null, Script.parse("tap arrow pointing right"), "Wysa");
+        Tester t4 = tester(named, s4);
+        t4.run();
+        ok("arrow: an arrow whose only name is its description is found by that name",
+                s4.stepsDone >= 1, "done=" + s4.stepsDone + " taps=" + named.tapScreens + " end=" + t4.endReason);
+        ok("arrow: a description that is not drawn still names the control",
+                "Next Screen".equals(described.label()), described.label());
+
+        ok("arrow: a back arrow is still the close control, not a right arrow",
+                com.mira.tester.audit.Step.shape("tap back arrow at the top left")
+                        == com.mira.tester.audit.Step.Shape.CLOSE, null);
+    }
+
+    /**
+     * The defect from the first real run: an empty script started, read one screen and ended with a sentence
+     * that read as a finding about the app. A run that carried out nothing is a refusal, and it says so.
+     */
+    static void emptyScriptTests() {
+        FakeApp app = new FakeApp().screen("Home", text(1, "FreshCart", 120),
+                el(2, "Search", true, false, "", 300));
+
+        // an empty script: no steps, so no run
+        Script none = Script.parse("");
+        ScriptedStrategy empty = new ScriptedStrategy(null, none, "FreshCart");
+        Tester t = tester(app, empty);
+        t.run();
+        ok("empty script: the end is a refusal, not done", "nothing_run".equals(t.endKind),
+                t.endKind + " / " + t.endReason);
+        ok("empty script: the end says nothing was run",
+                t.endReason != null && t.endReason.startsWith("Nothing was run"), t.endReason);
+        ok("empty script: the run is classified as an empty script, not an unclear ending",
+                "script_empty".equals(t.scriptKind()), t.scriptKind());
+        ok("empty script: no step counts as done", t.scriptStepsDone() == 0,
+                "steps=" + t.scriptStepsDone());
+
+        String report = MapReport.build(t, "FreshCart", true, none);
+        ok("empty script: the report says nothing ran", report.contains("nothing ran"), report);
+        ok("empty script: the report never claims the app does not look finished",
+                !report.contains("does not look finished"), report);
+        ok("empty script: the report does not present the run as a finished flow",
+                !report.contains("every step ran"), report);
+
+        // whitespace and punctuation only is the same thing: no step
+        Script blanks = Script.parse("\n   \n- \n");
+        ScriptedStrategy blank = new ScriptedStrategy(null, blanks, "FreshCart");
+        Tester b = tester(new FakeApp().screen("Home", text(1, "FreshCart", 120)), blank);
+        b.run();
+        ok("empty script: a script of blank lines is an empty script", "nothing_run".equals(b.endKind),
+                b.endKind + " / " + b.endReason);
+
+        // a real script still reports its own ending, not the refusal
+        Script one = Script.parse("tap Search");
+        ScriptedStrategy real = new ScriptedStrategy(null, one, "FreshCart");
+        Tester r = tester(new FakeApp().screen("Home", text(1, "FreshCart", 120),
+                el(2, "Search", true, false, "", 300)), real);
+        r.run();
+        ok("empty script: a script with steps is never reported as empty",
+                !"nothing_run".equals(r.endKind) && !"script_empty".equals(r.scriptKind()),
+                r.endKind + " / " + r.scriptKind() + " / " + r.endReason);
+
+        // the setup screen's own words for an import that failed, in the place the step count lives
+        String denied = com.mira.tester.audit.Cases.whyFetchFailed(403);
+        ok("import: a 403 says the sheet is not shared, and how to share it",
+                denied.contains("403") && denied.contains("Anyone with the link"), denied);
+        String missing = com.mira.tester.audit.Cases.whyFetchFailed(404);
+        ok("import: a 404 says the link is wrong, not that the app is broken",
+                missing.contains("404") && missing.contains("link"), missing);
+        String noCases = com.mira.tester.audit.Cases.whyNoCases();
+        ok("import: a file with no cases says what a row needs",
+                noCases.contains("Case ID") && noCases.contains("Step") && noCases.contains("Expected"), noCases);
+    }
+
+    /** Preflight: no picture of a screen that is not the app's or is a wall, and no formula in a csv cell. */
+    static void preflightTests() {
+        // a wall is not photographed
+        FakeApp gate = new FakeApp().screen("Home", text(1, "Welcome", 150),
+                el(2, "Start", true, false, "", 300))
+                .screen("Sign in", text(1, "Sign in to continue", 120),
+                        el(2, "Email", false, true, "Email", 300),
+                        el(3, "Verify", true, false, "", 400))
+                .go("Home", "Start", "Sign in");
+        final java.util.List<String> shots = new ArrayList<String>();
+        Tester.Shotter shotter = new Tester.Shotter() {
+            public String shot(String label, boolean failed) {
+                String n = label + (failed ? "-fail" : "-pass");
+                shots.add(n);
+                return n;
+            }
+        };
+        Tester t = tester(gate, new Greedy());
+        t.shotter = shotter;
+        t.run();
+        boolean wallShot = false;
+        for (String n : shots) if (n.startsWith("Sign in to continue")) wallShot = true;
+        ok("pictures: a screen flagged as a wall is never photographed", !wallShot, "shots=" + shots);
+        ok("pictures: the screens before it still are", shots.size() > 0, "shots=" + shots);
+
+        // a spreadsheet cell that starts with a formula character is written as text
+        String csv = "Case ID,Step,Expected\nTC-1,=cmd|calc,,\nTC-2,+1234,,\n";
+        java.util.List<com.mira.tester.audit.Cases.Case> cases = com.mira.tester.audit.Cases.parse(csv);
+        Tester.Listener quiet = new Tester.Listener() {
+            public void status(String text) {
+            }
+
+            public void log(String kind, String text) {
+            }
+        };
+        java.util.List<com.mira.tester.map.CaseRunner.Result> results =
+                com.mira.tester.map.CaseRunner.run(cases, new FakeApp().screen("Home", text(1, "x", 100)),
+                        "com.example.app", "App", quiet, 2000L, 5);
+        String out = com.mira.tester.map.CaseRunner.resultsCsv(results, cases);
+        ok("csv: a cell starting with = or + is written as text, not as a formula",
+                out.contains("'=cmd|calc") && out.contains("'+1234") && !out.contains(",=cmd|calc"), out);
+    }
+
+    static void backoffTests() {
+        long first = com.mira.tester.core.Backoff.waitMs(1, 0);
+        long fifth = com.mira.tester.core.Backoff.waitMs(5, 0);
+        ok("backoff: it starts around two seconds", first >= 2000 && first <= 2600, "first=" + first);
+        ok("backoff: it doubles and reaches the cap", com.mira.tester.core.Backoff.waitMs(3, 0) >= 8000
+                && fifth >= 30000, "fifth=" + fifth);
+        ok("backoff: the server's Retry-After wins",
+                com.mira.tester.core.Backoff.waitMs(1, 7000) == 7000, null);
+        ok("backoff: it reads as words", "8 s".equals(com.mira.tester.core.Backoff.words(8000)), null);
+    }
+
+    static void judgeTests() {
+        ok("judge: going back is never a missed expectation",
+                com.mira.tester.audit.Judge.missed("Back", "goes back to the list", "Home",
+                        Arrays.asList("Welcome")) == null, null);
+        ok("judge: a guess with no destination is never a finding",
+                com.mira.tester.audit.Judge.missed("Talk", "this looks interesting", "Relationships",
+                        Arrays.asList("Pick a topic")) == null, null);
+        ok("judge: a vague outcome is not a missed place",
+                com.mira.tester.audit.Judge.missed("Talk", "opens a conversation", "Talk",
+                        Arrays.asList("Pick a topic")) == null, null);
+        ok("judge: a guess the app's own screen name confirms is not a finding",
+                com.mira.tester.audit.Judge.missed("Talk", "opens the chat", "Talk", "WysaChatActivity",
+                        Arrays.asList("How are you feeling?")) == null, null);
+        ok("judge: a guess that only restates the control's words is not a finding",
+                com.mira.tester.audit.Judge.missed("Helpline Numbers", "opens the helpline numbers page",
+                        "Support", "SupportActivity", Arrays.asList("Call us")) == null, null);
+        String why = com.mira.tester.audit.Judge.missed("Talk", "opens the settings page", "Chat", "ChatActivity",
+                Arrays.asList("Hello"));
+        ok("judge: a named place that is missing is a finding", why != null, why);
+    }
+
+    static void scriptParseTests() {
+        Script s = Script.parse("open the app, search for a red shirt, add the first one to the cart");
+        ok("script: commas become steps", s.size() == 3, s.steps.toString());
+        ok("script: the first step is kept in his words", "open the app".equals(s.step(0)), s.step(0));
+        ok("script: an empty script has no steps", Script.parse("   ").empty(), null);
+    }
+
+    /** The map: coverage, walking back, and an end that comes from the map. */
+    static void mapTests() throws Exception {
+        FakeApp app = new FakeApp()
+                .screen("Home", text(1, "Welcome", 150),
+                        el(2, "A", true, false, "", 300),
+                        el(3, "B", true, false, "", 400))
+                .screen("One", text(1, "Feature one", 150), el(2, "C", true, false, "", 300))
+                .screen("Two", text(1, "Feature two", 150), el(2, "D", true, false, "", 300))
+                .go("Home", "A", "One")
+                .go("Home", "B", "Two");
+        Greedy g = new Greedy();
+        Tester t = tester(app, g);
+        t.run();
+        ok("map: a screen that runs dry walks back for something else", app.backs >= 1, "backs=" + app.backs);
+        ok("map: every reachable screen is reached", app.taps == 4, "taps=" + app.taps + " at " + app.current);
+        ok("map: the run ends because the map is covered", "covered".equals(t.endKind),
+                t.endKind + " / " + t.endReason);
+        ok("map: it knows the three screens it saw", t.map.nodes().size() == 3,
+                t.map.nodes().size() + " screens");
+        ok("map: every transition is an edge", t.map.edges().size() >= 4, t.map.edges().size() + " edges");
+        ok("map: nothing is left untried", t.map.unfinished().isEmpty(), t.map.unfinished().size() + " left");
+        ok("map: the ending says nothing was left", t.endReason.contains("Nothing untried"), t.endReason);
+    }
+
+    /** A wall is recorded as an edge and never taken. */
+    static void wallTests() throws Exception {
+        FakeApp app = new FakeApp()
+                .screen("Home", text(1, "Welcome", 150),
+                        el(2, "Buy premium", true, false, "", 300),
+                        el(3, "Settings", true, false, "", 400))
+                .screen("Settings", text(1, "Settings", 150))
+                .go("Home", "Settings", "Settings");
+        Tester t = tester(app, new Greedy());
+        t.run();
+        boolean wall = false, tappedWall = false;
+        for (AppMap.Edge e : t.map.edges()) {
+            if ("Buy premium".equals(e.action.label) && "wall".equals(e.outcome)) wall = true;
+            if ("Buy premium".equals(e.action.label) && e.navigated()) tappedWall = true;
+        }
+        ok("wall: the money control is written off as a wall edge", wall, null);
+        ok("wall: it is never taken", !tappedWall && app.taps == 1, "taps=" + app.taps);
+        ok("wall: the run carries on to another screen", t.map.nodes().size() == 2,
+                t.map.nodes().size() + " screens");
+    }
+
+    /** A misleading edge needs a named place that the next screen does not have. */
+    static void misleadingTests() throws Exception {
+        FakeApp app = new FakeApp()
+                .screen("Home", text(1, "Welcome", 150),
+                        el(2, "Talk", true, false, "", 300),
+                        el(3, "Profile", true, false, "", 400))
+                .screen("Talk", text(1, "Pick a topic", 150))
+                .screen("Profile", text(1, "Your account", 150))
+                .go("Home", "Talk", "Talk")
+                .go("Home", "Profile", "Profile");
+        Greedy g = new Greedy();
+        g.guesses.add("opens the settings page");       // a named place that is not there
+        g.guesses.add("opens the profile page");        // a named place that is there
+        Tester t = tester(app, g);
+        t.run();
+        int misleading = t.map.misleadingEdges();
+        ok("map: one misleading edge for the promise that was broken", misleading == 1, "misleading=" + misleading);
+        boolean talkFlagged = false, profileFlagged = false;
+        for (AppMap.Edge e : t.map.edges()) {
+            if (!e.misleading) continue;
+            if ("Talk".equals(e.action.label)) talkFlagged = true;
+            if ("Profile".equals(e.action.label)) profileFlagged = true;
+        }
+        ok("map: the broken promise is the one flagged", talkFlagged && !profileFlagged,
+                "talk=" + talkFlagged + " profile=" + profileFlagged);
+    }
+
+    /** His model: a checklist per screen, built by scrolling, ticked as elements are tested. */
+    static void checklistTests() throws Exception {
+        FakeApp app = new FakeApp()
+                .screen("Home", text(1, "Welcome", 150), el(2, "A", true, false, "", 300))
+                .screen("One", text(1, "Feature one", 150),
+                        el(2, "C", true, false, "", 300),
+                        el(3, "D", true, false, "", 400))
+                .go("Home", "A", "One")
+                .below("One", el(4, "Below the fold", true, false, "", 900));
+        Tester t = tester(app, new Greedy());
+        t.run();
+        AppMap.Node one = null;
+        for (AppMap.Node n : t.map.nodes()) if ("Feature one".equals(n.name())) one = n;
+        ok("checklist: the screen's checklist was built", one != null && one.checklistBuilt, null);
+        ok("checklist: scrolling put the below-the-fold element on it",
+                one != null && one.actions.size() >= 3, one == null ? "no node" : one.actions.size() + " elements");
+        int ticked = 0;
+        for (AppMap.Action a : one.actions.values()) if (t.map.tried(one.fingerprint, a.key)) ticked++;
+        ok("checklist: every element on it was tested and ticked", ticked == one.actions.size(),
+                ticked + "/" + one.actions.size());
+    }
+
+    /** A return visit with different content is its own screen state with its own checklist. */
+    static void screenStateTests() throws Exception {
+        FakeApp app = new FakeApp()
+                .screen("Home", text(1, "Welcome", 150),
+                        el(2, "Cart", true, false, "", 300),
+                        el(3, "Add item", true, false, "", 400))
+                .screen("Cart", text(1, "Your cart is empty", 150),
+                        el(2, "Back", true, false, "", 300))
+                .screen("Cart full", text(1, "1 item in your cart", 150),
+                        el(2, "Back", true, false, "", 300))
+                .go("Home", "Cart", "Cart")
+                .go("Cart", "Back", "Home")
+                .go("Home", "Add item", "Cart full");
+        Tester t = tester(app, new Greedy());
+        t.run();
+        int cartStates = 0;
+        for (AppMap.Node n : t.map.nodes()) if (n.name().contains("cart")) cartStates++;
+        ok("screen state: an empty cart and a full cart are two checklists", cartStates == 2,
+                cartStates + " cart states");
+    }
+
+    /** A one-way door is held back until there is nothing else left. */
+    static void oneWayTests() throws Exception {
+        FakeApp app = new FakeApp()
+                .screen("Home", text(1, "Welcome", 150),
+                        el(2, "Log out", true, false, "", 300),
+                        el(3, "Settings", true, false, "", 400),
+                        el(4, "Profile", true, false, "", 500))
+                .screen("Settings", text(1, "Settings", 150))
+                .screen("Profile", text(1, "Profile", 150))
+                .go("Home", "Settings", "Settings")
+                .go("Home", "Profile", "Profile");
+        Tester t = tester(app, new Greedy());
+        t.run();
+        int logoutAt = -1, lastOther = -1;
+        for (AppMap.Edge e : t.map.edges()) {
+            if ("Log out".equals(e.action.label)) logoutAt = e.step;
+            else if ("Settings".equals(e.action.label) || "Profile".equals(e.action.label)) {
+                lastOther = Math.max(lastOther, e.step);
+            }
+        }
+        ok("one-way: the logout is taken last", logoutAt < 0 || logoutAt > lastOther,
+                "logout=" + logoutAt + " lastOther=" + lastOther);
+    }
+
+    /** A stuck run asks the person to drive instead of ending, and the map survives the resume. */
+    static void helpPauseTests() throws Exception {
+        FakeApp app = new FakeApp()
+                .screen("Home", text(1, "Welcome", 150),
+                        el(2, "Log in", true, false, "", 300))
+                .screen("Login", text(1, "Sign in to continue", 150),
+                        el(2, "Sign in with email", true, false, "", 300),
+                        el(3, "Create account", true, false, "", 400))
+                .screen("Inside", text(1, "Your dashboard", 150),
+                        el(2, "Reports", true, false, "", 300))
+                .go("Home", "Log in", "Login");
+        Tester t = tester(app, new Greedy());
+        t.run();
+        ok("help: the run does not end when it is stuck", "".equals(t.endKind), t.endKind);
+        ok("help: it asks for a named screen", t.helpNeeded && t.helpReason.contains("Continue"),
+                t.helpReason);
+        ok("help: it says what blocked it", t.helpReason.contains("will not touch")
+                && t.helpReason.contains("Log in"), t.helpReason);
+        int nodesBefore = t.map.nodes().size();
+        int edgesBefore = t.map.edges().size();
+
+        // he drives the app to a screen Mira could not reach, then presses Continue
+        app.current = "Inside";
+        t.resumePlanner();
+        t.run(false);
+        ok("help: the resume keeps the map it built", t.map.nodes().size() > nodesBefore
+                && t.map.edges().size() >= edgesBefore, nodesBefore + "->" + t.map.nodes().size());
+        ok("help: it adopts the screen it was given", t.map.nodes().size() >= nodesBefore + 1,
+                t.map.nodes().size() + " screens");
+        ok("help: it carries on testing there", app.taps >= 1 && t.map.edges().size() >= edgesBefore,
+                "taps=" + app.taps + " edges=" + t.map.edges().size());
+    }
+
+    /**
+     * The run that tested a keyboard: a system window must never be the app under test, a screen with nothing
+     * readable must never end as covered, and an empty read gets one more look before Mira says so.
+     */
+    static void windowAndEmptyTests() throws Exception {
+        ok("windows: a keyboard is a system window",
+                com.mira.tester.audit.Windows.isSystem("com.touchtype.swiftkey")
+                        && com.mira.tester.audit.Windows.isSystem("com.google.android.inputmethod.latin")
+                        && com.mira.tester.audit.Windows.isSystem("com.android.systemui")
+                        && com.mira.tester.audit.Windows.isSystem("android"), null);
+        ok("windows: a real app is not a system window",
+                !com.mira.tester.audit.Windows.isSystem("com.ash.app")
+                        && !com.mira.tester.audit.Windows.isSystem("com.example.app"), null);
+        ok("windows: a keyboard on top resolves to the app underneath",
+                "com.ash.app".equals(com.mira.tester.audit.Windows.resolve("com.touchtype.swiftkey",
+                        "com.ash.app", "com.mira.lens")), null);
+        ok("windows: a system dialog on top resolves to the app underneath",
+                "com.ash.app".equals(com.mira.tester.audit.Windows.resolve("com.android.systemui",
+                        "com.ash.app", "com.mira.lens")), null);
+        ok("windows: Mira's own panel is never the app under test",
+                !"com.mira.lens".equals(com.mira.tester.audit.Windows.resolve("com.mira.lens", "com.ash.app",
+                        "com.mira.lens")), null);
+
+        // the second report, reproduced: a cached launcher won over the app on screen
+        ok("windows: a launcher is a system surface",
+                com.mira.tester.audit.Windows.isSystem("com.nothing.launcher")
+                        && com.mira.tester.audit.Windows.isSystem("com.google.android.apps.nexuslauncher")
+                        && com.mira.tester.audit.Windows.isSystem("com.miui.home")
+                        && com.mira.tester.audit.Windows.isSystem("com.sec.android.app.launcher"), null);
+        ok("windows: a launcher on top resolves to the app underneath",
+                "com.ash.app".equals(com.mira.tester.audit.Windows.resolve("com.nothing.launcher",
+                        "com.ash.app", "com.mira.lens")), null);
+        ok("windows: with only a launcher known, nothing is invented",
+                "com.nothing.launcher".equals(com.mira.tester.audit.Windows.resolve("com.nothing.launcher",
+                        null, "com.mira.lens")), null);
+
+        // his log, reproduced: the target was the keyboard and its window had nothing in it
+        FakeApp keyboard = new FakeApp();
+        keyboard.pkg = "com.touchtype.swiftkey";
+        keyboard.screen("Home");
+        Tester k = tester(keyboard, new Greedy());
+        k.run();
+        ok("empty: a zero-element window never ends as covered", !"covered".equals(k.endKind)
+                && !"done".equals(k.endKind), k.endKind + " / " + k.endReason);
+        ok("empty: it says the app could not be read", k.endReason.contains("cannot read")
+                || k.endReason.contains("nothing"), k.endReason);
+        ok("empty: an empty read is looked at twice before Mira says so", keyboard.reads >= 2,
+                "reads=" + keyboard.reads);
+
+        // a screen that comes back empty once and then reads properly must carry on
+        FakeApp flaky = new FakeApp()
+                .screen("Home", text(1, "Welcome", 120), el(2, "Settings", true, false, "", 300))
+                .screen("Settings", text(1, "Settings", 150))
+                .go("Home", "Settings", "Settings");
+        flaky.emptyFirst = 1;
+        Tester f = tester(flaky, new Greedy());
+        f.run();
+        ok("empty: a window mid-draw is retried and the run carries on", flaky.taps >= 1,
+                "taps=" + flaky.taps + " end=" + f.endKind);
+
+        // Continue with nothing seen must not re-run the same empty read
+        Tester unread = tester(keyboard, new Greedy());
+        unread.run();
+        ok("empty: a run that saw no screen has nothing to continue", !unread.canContinue(), null);
+
+        // four refusals on one screen with somewhere else to go must not interrupt him
+        FakeApp busy = new FakeApp()
+                .screen("Home", text(1, "Welcome", 120),
+                        el(2, "Settings", true, false, "", 300),
+                        el(3, "Profile", true, false, "", 400))
+                .screen("Settings", text(1, "Settings", 150),
+                        el(2, "Buy premium", true, false, "", 200),
+                        el(3, "Subscribe", true, false, "", 250),
+                        el(4, "Pay now", true, false, "", 300),
+                        el(5, "Add card", true, false, "", 350))
+                .go("Home", "Settings", "Settings");
+        Tester b = tester(busy, new Greedy());
+        b.run();
+        ok("walls: four refusals with somewhere else to go does not pause", !b.helpNeeded
+                && b.map.nodes().size() >= 2, "paused=" + b.helpNeeded + " screens=" + b.map.nodes().size());
+
+        // an empty read waits, then decides from the map
+        FakeApp slow = new FakeApp()
+                .screen("Home", text(1, "Welcome", 120), el(2, "Settings", true, false, "", 300))
+                .screen("Settings", text(1, "Settings", 150))
+                .go("Home", "Settings", "Settings");
+        slow.emptyFirst = 1;
+        Tester sl = tester(slow, new Greedy());
+        sl.run();
+        ok("empty: an empty read taps and backs nothing", slow.backs == 0,
+                "backs=" + slow.backs + " taps=" + slow.taps);
+        ok("empty: a slow screen is read again and the run carries on", slow.taps >= 1,
+                "taps=" + slow.taps + " end=" + sl.endKind);
+
+        // everything tested, then the screen goes away: finish complete, do not ask him for anything
+        FakeApp gone = new FakeApp()
+                .screen("Home", text(1, "Welcome", 120), el(2, "Settings", true, false, "", 300))
+                .screen("Settings", text(1, "Settings", 150))
+                .go("Home", "Settings", "Settings");
+        gone.emptyAfterTaps = 1;
+        Tester g = tester(gone, new Greedy());
+        g.run();
+        ok("empty: with nothing left to test the run finishes complete", "covered".equals(g.endKind)
+                && !g.helpNeeded, g.endKind + " / " + g.endReason + " paused=" + g.helpNeeded);
+
+        // something left and the screen is unreadable in front of it: that one comes back to him
+        FakeApp stuck2 = new FakeApp()
+                .screen("Home", text(1, "Welcome", 120),
+                        el(2, "Settings", true, false, "", 300),
+                        el(3, "Profile", true, false, "", 400))
+                .screen("Settings", text(1, "Settings", 150))
+                .go("Home", "Settings", "Settings");
+        stuck2.emptyAfterTaps = 1;
+        Tester s3 = tester(stuck2, new Greedy());
+        s3.run();
+        ok("empty: unreadable with work left pauses and names the screen", s3.helpNeeded
+                && s3.helpReason.contains("Continue"), s3.helpReason);
+
+        // a screen with nothing to act on is not coverage either
+        FakeApp still = new FakeApp().screen("Home", text(1, "Just words", 120));
+        Tester s2 = tester(still, new Greedy());
+        s2.run();
+        ok("empty: no transitions can never report as covered", !"covered".equals(s2.endKind),
+                s2.endKind + " / " + s2.endReason);
+    }
+
+    /**
+     * Act, settle, confirm, then choose. His words: it clicks one option and then another without waiting,
+     * as if the aim were to press everything as fast as possible.
+     */
+    static void settleTests() throws Exception {
+        FakeApp app = new FakeApp()
+                .screen("Home", text(1, "Welcome", 120),
+                        el(2, "Settings", true, false, "", 300),
+                        el(3, "Dead", true, false, "", 400),
+                        el(4, "Profile", true, false, "", 500))
+                .screen("Settings", text(1, "Settings", 150))
+                .screen("Profile", text(1, "Profile", 150))
+                .go("Home", "Settings", "Settings")
+                .go("Home", "Profile", "Profile");
+        Tester t = tester(app, new Greedy());
+        t.minActionGapMs = 80;
+        t.run();
+        String log = Log.text();
+        ok("settle: it waits for the screen to go quiet", log.contains("settle: quiet after"), null);
+        ok("settle: a tap that did nothing is recorded as an observation",
+                log.contains("had no effect on") && t.map.nodes().size() >= 2, null);
+        boolean spaced = true;
+        for (int i = 1; i < app.tapTimes.size(); i++) {
+            if (app.tapTimes.get(i) - app.tapTimes.get(i - 1) < 70) spaced = false;
+        }
+        ok("settle: two actions are never issued back to back", spaced && app.tapTimes.size() >= 2,
+                "times=" + app.tapTimes);
+        String md = MapReport.build(t, "Example", false, null);
+        ok("settle: the report says what each action caused",
+                md.contains("the screen went to") && md.contains("and nothing happened"), md);
+    }
+
+    /**
+     * A gate with a way past is not a wall. Wysa's referral screen had a Skip at the bottom and Mira paused
+     * instead of taking it, which is the pause he is complaining about.
+     */
+    static void gateHatchTests() throws Exception {
+        FakeApp app = new FakeApp()
+                .screen("Home", text(1, "Welcome", 120), el(2, "Start", true, false, "", 300))
+                .screen("Referral", text(1, "Enter your referral code", 120),
+                        el(2, "Referral Code", false, true, "Referral Code", 300),
+                        el(3, "Scan QR Code", true, false, "", 400),
+                        el(4, "Skip", true, false, "", 900))
+                .screen("Main", text(1, "Your dashboard", 150), el(2, "Reports", true, false, "", 300))
+                .go("Home", "Start", "Referral")
+                .go("Referral", "Skip", "Main");
+        Tester t = tester(app, new Greedy());
+        t.run();
+        AppMap.Node gate = null;
+        for (AppMap.Node n : t.map.nodes()) if (n.gated.length() > 0) gate = n;
+        ok("gate: the code field is recorded as a gate", gate != null && gate.gated.contains("code"),
+                gate == null ? "no gate" : gate.gated);
+        ok("gate: the Skip is taken instead of pausing", !t.helpNeeded && gate != null
+                && "Skip".equals(gate.gatedSkip), "paused=" + t.helpNeeded
+                + " skip=" + (gate == null ? "" : gate.gatedSkip));
+        ok("gate: the run carries on past the gate", app.tapScreens.contains("Referral")
+                && t.map.nodes().size() >= 3, "taps on " + app.tapScreens);
+        String md = MapReport.build(t, "Example", false, null);
+        ok("gate: the report says the app asked for a code and that a Skip existed",
+                md.contains("asks for") && md.contains("Skip") && md.contains("can be used without it"), md);
+        ok("report: the untried control is named, not just counted",
+                md.contains("still untried: \"Referral Code\" on \"Enter your referral code\""), md);
+        ok("report: going back is not drawn as a branch of the map",
+                !md.contains("\"(no label)\" \u2192"), md);
+
+        // no way past: that is the one case that asks him
+        FakeApp hard = new FakeApp()
+                .screen("Home", text(1, "Welcome", 120), el(2, "Start", true, false, "", 300))
+                .screen("Code", text(1, "Enter the code we sent you", 120),
+                        el(2, "6-digit code", false, true, "6-digit code", 300),
+                        el(3, "Verify", true, false, "", 400))
+                .go("Home", "Start", "Code");
+        Tester h = tester(hard, new Greedy());
+        h.run();
+        ok("gate: with no way past it pauses and asks", h.helpNeeded
+                && h.helpReason.contains("no way past"), h.helpReason);
+    }
+
+    /**
+     * Two things his Wysa run showed: legal text is not something to test, and leaving the app is Mira's
+     * problem to fix by bringing it back, not a reason to stop.
+     */
+    static void legalAndReturnTests() throws Exception {
+        FakeApp app = new FakeApp()
+                .screen("Home", text(1, "Welcome", 120),
+                        el(2, "Terms of Service", true, false, "", 300),
+                        el(3, "Start", true, false, "", 400))
+                .screen("Terms", text(1, "Terms of Service and Privacy Policy", 120),
+                        el(2, "Accept", true, false, "", 500),
+                        el(3, "Privacy Policy", true, false, "", 600))
+                .screen("Main", text(1, "Your dashboard", 150), el(2, "Reports", true, false, "", 300))
+                .go("Home", "Terms of Service", "Terms")
+                .go("Home", "Start", "Main");
+        Tester t = tester(app, new Greedy());
+        t.run();
+        AppMap.Node legal = null;
+        for (AppMap.Node n : t.map.nodes()) if (n.legal) legal = n;
+        ok("legal: a terms screen is recorded as legal", legal != null, null);
+        ok("legal: nothing on the terms screen is tapped", !app.tapScreens.contains("Terms"),
+                "taps on: " + app.tapScreens);
+        ok("legal: it backs out and carries on", app.backs >= 1 && t.map.nodes().size() >= 2,
+                "backs=" + app.backs + " screens=" + t.map.nodes().size());
+
+        // leaving the app: relaunch the target and keep going
+        FakeApp away = new FakeApp()
+                .screen("Home", text(1, "Welcome", 120),
+                        el(2, "Open link", true, false, "", 300),
+                        el(3, "Settings", true, false, "", 400))
+                .screen("Settings", text(1, "Settings", 150))
+                .go("Home", "Settings", "Settings");
+        away.tapToLeave = "Open link";
+        Tester t2 = tester(away, new Greedy());
+        t2.run();
+        ok("return: leaving the app relaunches it instead of ending the run", away.launches >= 1
+                && !"left_app".equals(t2.endKind), "launches=" + away.launches + " end=" + t2.endKind);
+        ok("return: the map is kept across the relaunch", t2.map.nodes().size() >= 2,
+                t2.map.nodes().size() + " screens");
+
+        // the first model call of a run must ask for the understanding shape, not the choice shape
+        FakeLlm llm = new FakeLlm();
+        FakeApp shape = new FakeApp().screen("Home", text(1, "Welcome", 120),
+                el(2, "Settings", true, false, "", 300));
+        Tester t3 = tester(shape, new Greedy());
+        t3.llm = llm;
+        t3.run();
+        ok("model: the first call asks for the understanding shape",
+                "screen_understanding".equals(llm.firstSchema), llm.firstSchema);
+    }
+
+    /**
+     * What counts as a wall. His run on a chat onboarding screen paused with an empty list of walls, so this
+     * pins down the two things that matter: an ordinary text box is not a wall, and the pause names what it
+     * refused or says where it is stuck instead of printing empty brackets.
+     */
+    static void wallBreadthTests() throws Exception {
+        FakeApp chat = new FakeApp()
+                .screen("Home", text(1, "Getting to know you", 120),
+                        text(2, "Sure, what's on your mind?", 200),
+                        el(3, "Type or tap the mic to talk", false, true, "Type or tap the mic to talk", 300),
+                        el(4, "Continue", true, false, "", 700))
+                .screen("Next", text(1, "Nice to meet you", 150));
+        Tester t = tester(chat, new Greedy());
+        t.run();
+        boolean chatWall = false;
+        for (AppMap.Edge e : t.map.edges()) {
+            if ("wall".equals(e.outcome) || "blocked".equals(e.outcome)) chatWall = true;
+        }
+        ok("walls: a chat box is not a wall, the probe goes in", !chatWall && chat.types >= 1,
+                "types=" + chat.types + " walls=" + chatWall + " end=" + t.endKind + " / " + t.endReason
+                        + " nodes=" + t.map.nodes().size() + " edges=" + t.map.edges().size()
+                        + " story=" + t.storyLines());
+
+        FakeApp form = new FakeApp()
+                .screen("Home", text(1, "Create your account", 120),
+                        el(2, "Email", false, true, "Email", 300),
+                        el(3, "Mobile number", false, true, "Mobile number", 400))
+                .screen("Next", text(1, "Welcome", 150));
+        Tester f = tester(form, new Greedy());
+        f.run();
+        int walls = 0;
+        String why = "";
+        for (AppMap.Edge e : f.map.edges()) {
+            if ("wall".equals(e.outcome)) {
+                walls++;
+                why = e.why;
+            }
+        }
+        ok("walls: a field asking for a person's own details is left alone", walls >= 2
+                && why.contains("own details"), walls + " walls: " + why + " end=" + f.endKind + " / "
+                        + f.endReason + " edges=" + f.map.edges().size() + " story=" + f.storyLines());
+
+        // the pause message: named controls when there are some, no empty brackets when there are none
+        Tester msg = tester(new FakeApp().screen("Home", text(1, "Welcome", 120)), new Greedy());
+        msg.run();
+        AppMap.Node node = msg.map.nodes().get(0);
+        String named = msg.wallMessage(node);
+        ok("walls: the pause message never prints empty brackets", !named.contains("()"), named);
+        ok("walls: with nothing to name it says where it is stuck", named.contains("Welcome"), named);
+
+        FakeApp paid = new FakeApp()
+                .screen("Home", text(1, "Welcome", 120),
+                        el(2, "Buy premium", true, false, "", 300),
+                        el(3, "Subscribe now", true, false, "", 400),
+                        el(4, "Settings", true, false, "", 500))
+                .screen("Settings", text(1, "Settings", 150))
+                .go("Home", "Settings", "Settings");
+        Tester p2 = tester(paid, new Greedy());
+        p2.maxTransitions = 6;
+        p2.run();
+        String text2 = p2.wallMessage(p2.map.nodes().get(0));
+        ok("walls: the pause message names the controls it refused",
+                text2.contains("Buy premium") || text2.contains("Subscribe now"), text2);
+    }
+
+    /**
+     * Understand before acting: every new screen state is read and understood first, and the choice is made
+     * from that understanding rather than from a dump of elements.
+     */
+    static void understandTests() throws Exception {
+        List<String> order = new ArrayList<String>();
+        FakeApp app = new FakeApp()
+                .screen("Home", text(1, "Welcome", 150),
+                        el(2, "A", true, false, "", 300),
+                        el(3, "B", true, false, "", 400))
+                .screen("One", text(1, "Feature one", 150), el(2, "C", true, false, "", 300))
+                .screen("Two", text(1, "Feature two", 150), el(2, "D", true, false, "", 300))
+                .go("Home", "A", "One")
+                .go("Home", "B", "Two");
+        app.order = order;
+        FakeLlm llm = new FakeLlm();
+        llm.order = order;
+        Tester t = tester(app, new Greedy());
+        t.llm = llm;
+        t.run();
+        int firstTap = -1, firstUnderstand = -1;
+        for (int i = 0; i < order.size(); i++) {
+            if (firstUnderstand < 0 && "understand".equals(order.get(i))) firstUnderstand = i;
+            if (firstTap < 0 && order.get(i).startsWith("tap:")) firstTap = i;
+        }
+        ok("understand: a new screen is understood before anything is tapped",
+                firstUnderstand >= 0 && firstTap > firstUnderstand, order.toString());
+        ok("understand: one understanding per screen state, cached and reused",
+                llm.understood == 3 && t.map.nodes().size() == 3,
+                llm.understood + " passes for " + t.map.nodes().size() + " screens");
+        boolean allUnderstood = true, allPurpose = true;
+        for (AppMap.Node n : t.map.nodes()) {
+            if (!n.understood) allUnderstood = false;
+            if (n.purpose.length() == 0) allPurpose = false;
+        }
+        ok("understand: every screen in the map carries its understanding", allUnderstood, null);
+        ok("understand: the understanding says what the screen is for", allPurpose, null);
+
+        // a screen that comes back changed is a different state, so it is understood again
+        FakeApp two = new FakeApp()
+                .screen("Home", text(1, "Welcome", 150), el(2, "More", true, false, "", 300))
+                .screen("HomeB", text(1, "Welcome", 150), el(2, "More", true, false, "", 300),
+                        el(3, "Extra", true, false, "", 400))
+                .go("Home", "More", "HomeB");
+        FakeLlm llm2 = new FakeLlm();
+        Tester t2 = tester(two, new Greedy());
+        t2.llm = llm2;
+        t2.run();
+        ok("understand: a changed screen state gets its own understanding",
+                llm2.understood == t2.map.nodes().size() && t2.map.nodes().size() >= 2,
+                llm2.understood + " passes for " + t2.map.nodes().size() + " states");
+
+        // the choice pass works from the understanding and is refused without one
+        FakeApp one = new FakeApp().screen("Home", text(1, "Welcome", 150),
+                el(2, "Settings", true, false, "", 300));
+        AppMap map = new AppMap();
+        Snapshot now = one.read();
+        AppMap.Node node = map.observe(now);
+        List<AppMap.Action> untried = new ArrayList<AppMap.Action>(node.actions.values());
+        FakeLlm plannerLlm = new FakeLlm(
+                "{\"action\":\"tap\",\"target\":2,\"text\":\"\",\"guess\":\"opens settings\","
+                        + "\"confidence\":\"high\",\"note\":\"it is the only way on\"}");
+        ModelStrategy ms = new ModelStrategy(plannerLlm, "Example");
+        boolean refused = false;
+        try {
+            ms.choose(map, node, untried, now);
+        } catch (Exception e) {
+            refused = e.getMessage() != null && e.getMessage().contains("not understood");
+        }
+        ok("understand: no action is chosen without an understanding", refused, null);
+        node.comprehension = "screen: Welcome\nwhat it is for: the app's front door\n"
+                + "  [2] opens the settings list";
+        node.understood = true;
+        AppMap.Action chosen = ms.choose(map, node, untried, now);
+        ok("understand: the choice is made from the understanding",
+                chosen != null && plannerLlm.lastPrompt.contains("the app's front door"),
+                plannerLlm.lastPrompt);
+        ok("understand: the planner is never handed a raw element dump",
+                !plannerLlm.lastPrompt.contains("things to act on")
+                        && !plannerLlm.lastPrompt.contains("words on screen"), plannerLlm.lastPrompt);
+    }
+
+    /** Logins, one-time codes and passwords: recognised explicitly, and never typed into. */
+    static void loginGateTests() throws Exception {
+        FakeApp app = new FakeApp()
+                .screen("Home", text(1, "Welcome", 150), el(2, "Continue", true, false, "", 300))
+                .screen("Sign in", text(1, "Sign in to continue", 150),
+                        el(2, "Email", false, true, "Email", 300),
+                        el(3, "Password", false, true, "Password", 400),
+                        el(4, "Continue", true, false, "", 500))
+                .go("Home", "Continue", "Sign in");
+        Tester t = tester(app, new Greedy());
+        t.run();
+        ok("login: a sign-in screen stops the run instead of ending it",
+                t.helpNeeded && "".equals(t.endKind), t.endKind);
+        ok("login: it says what it saw and asks him to get through it",
+                t.helpReason.contains("password") && t.helpReason.contains("Continue"), t.helpReason);
+        ok("login: nothing on the sign-in screen is touched", app.taps == 1, "taps=" + app.taps);
+        ok("login: what it mapped before the pause is kept", t.map.nodes().size() == 2,
+                t.map.nodes().size() + " screens");
+
+        FakeApp otp = new FakeApp()
+                .screen("Home", text(1, "Welcome", 150), el(2, "Continue", true, false, "", 300))
+                .screen("Verify", text(1, "Verify your phone", 150),
+                        el(2, "6-digit code", false, true, "6-digit code", 300),
+                        el(3, "Verify", true, false, "", 400))
+                .go("Home", "Continue", "Verify");
+        Tester t2 = tester(otp, new Greedy());
+        t2.run();
+        ok("login: a one-time code field is recognised by name",
+                t2.helpNeeded && t2.helpReason.contains("one-time code"), t2.helpReason);
+        ok("login: the code screen is never typed into", otp.types == 0 && otp.taps == 1,
+                "types=" + otp.types + " taps=" + otp.taps);
+    }
+
+    static void reportTests() throws Exception {
+        FakeApp app = new FakeApp()
+                .screen("Home", text(1, "Welcome", 150),
+                        el(2, "Dead", true, false, "", 300),
+                        el(3, "Settings", true, false, "", 400),
+                        el(4, "Nowhere", true, false, "", 500))
+                .screen("Settings", text(1, "Settings", 150))
+                .go("Home", "Settings", "Settings");
+        Tester t = tester(app, new Greedy());
+        t.run();
+        String md = MapReport.build(t, "Example App", false, null);
+        ok("report: it is about the map, not a conversation",
+                md.contains("## The map") && md.contains("## Coverage"), md);
+        ok("report: the walk is an appendix at the end",
+                md.lastIndexOf("## Appendix") > md.lastIndexOf("## The map"), md);
+        ok("report: it names the screens it saw", md.contains("**Welcome**") && md.contains("**Settings**"), md);
+        ok("report: the mind map is in it", md.contains("## Mind map") && md.contains("\u2500\u2500"),
+                md);
+        ok("report: the mind map has a node per screen",
+                md.contains("Welcome") && md.contains("Settings") && md.contains("[0/1 tested]")
+                        || md.contains("tested]"), md);
+        ok("report: the text points are beneath the map",
+                md.lastIndexOf("## Where it got stuck") > md.lastIndexOf("## Mind map"), md);
+        ok("report: a tap that did nothing is reported as being stuck",
+                md.contains("did nothing"), md);
+        ok("report: the verdict counts the trouble", md.contains("Across 2 screens"), md);
+
+        // a run stopped early leaves something untried, and the report says which screen
+        FakeApp busy = new FakeApp()
+                .screen("Home", text(1, "Welcome", 150),
+                        el(2, "A", true, false, "", 300),
+                        el(3, "B", true, false, "", 400))
+                .screen("One", text(1, "Feature one", 150), el(2, "C", true, false, "", 300))
+                .go("Home", "A", "One");
+        Tester shortRun = tester(busy, new Greedy());
+        shortRun.maxTransitions = 1;
+        shortRun.run();
+        String md2 = MapReport.build(shortRun, "Example App", false, null);
+        ok("report: it says what was never reached", md2.contains("Still had something untried"), md2);
+    }
+
+    /** Skipping: a person can drop the step a scripted run is stuck on, and the run carries on. */
+    static void skipStepTests() throws Exception {
+        FakeLlm llm = new FakeLlm("{\"done\":\"yes\",\"why\":\"it did\"}");
+        ScriptedStrategy s = new ScriptedStrategy(llm, Script.parse("open search; search for shoes"), "Example");
+        ok("skip: a scripted run has a step to skip", s.canSkipStep(), null);
+        ok("skip: skipping moves to the next step", s.skipStep() && s.stepIndex() == 1,
+                "step=" + s.stepIndex());
+        ok("skip: the log says skipped, never passed",
+                com.mira.tester.core.Log.text().contains("skipped by you"), null);
+        ok("skip: the last step cannot be skipped past the end", !s.skipStep() || !s.canSkipStep(), null);
+
+        FakeApp app = new FakeApp().screen("Home", text(1, "Welcome", 150),
+                el(2, "Search", true, false, "", 300));
+        ScriptedStrategy s2 = new ScriptedStrategy(llm, Script.parse("open search; search for shoes"), "Example");
+        Tester t = tester(app, s2);
+        t.pauseFlag = true;
+        ok("skip: a paused scripted run offers the skip", t.canSkip(), null);
+        ok("skip: skipping clears the pause", t.skipStep() && !t.pauseFlag && !t.helpNeeded, null);
+        ok("skip: a chat-shaped run offers nothing to skip", !tester(app, new Greedy()).canSkip(), null);
+    }
+
+    /** The scripted strategy follows his steps and fails one honestly when it cannot be done. */
+    static void scriptedStrategyTests() throws Exception {
+        FakeApp app = new FakeApp()
+                .screen("Home", text(1, "Welcome", 150),
+                        el(2, "Search", true, false, "", 300))
+                .screen("Search", text(1, "Search products", 150))
+                .go("Home", "Search", "Search");
+        Script script = Script.parse("open search");
+        FakeLlm llm = new FakeLlm("{\"done\":\"yes\",\"why\":\"results are on screen\"}");
+        ScriptedStrategy s = new ScriptedStrategy(llm, script, "Example");
+        Tester t = tester(app, s);
+        t.run();
+        ok("scripted: the step is carried out", s.stepsDone == 1, "done=" + s.stepsDone);
+        ok("scripted: the end check is recorded", "yes".equals(s.completion), s.completion);
+        ok("scripted: the run ends as a finished script", "script_done".equals(t.scriptKind()),
+                t.scriptKind() + " / " + t.endReason);
+
+        // nothing on screen does the step
+        FakeApp app2 = new FakeApp().screen("Home", text(1, "Welcome", 150), el(2, "Help", true, false, "", 300));
+        FakeLlm no = new FakeLlm("{\"done\":\"no\",\"why\":\"it never got there\"}");
+        ScriptedStrategy s2 = new ScriptedStrategy(no, Script.parse("open the cart"), "Example");
+        Tester t2 = tester(app2, s2);
+        t2.run();
+        ok("scripted: a step that cannot be done fails by name", "open the cart".equals(s2.failedStep),
+                s2.failedStep);
+        ok("scripted: the failure carries what was on screen",
+                s2.failureSeen.contains("Welcome"), s2.failureSeen);
+        ok("scripted: the run ends as a failed script", "script_failures".equals(t2.scriptKind())
+                && "script_failures".equals(t2.endKind), t2.scriptKind() + " / " + t2.endKind);
+
+        // The report is a checklist, not a map: he wrote the steps, so the question is which one broke.
+        String okMd = MapReport.build(t, "Mira Lens", "Example", true, script);
+        ok("scripted report: it is a checklist, with no mind map",
+                okMd.contains("## The steps") && !okMd.contains("Mind map"), okMd);
+        ok("scripted report: a finished run ticks its steps",
+                okMd.contains("1. \u2713 open search") && okMd.contains("every step ran"), okMd);
+        String badMd = MapReport.build(t2, "Mira Lens", "Example", true, Script.parse("open the cart"));
+        ok("scripted report: the failing step is marked and named",
+                badMd.contains("1. \u2717 open the cart") && badMd.contains("Why: "), badMd);
+        ok("scripted report: it says which screen it saw when the step broke",
+                badMd.contains("On the screen:") || badMd.contains("The screen it saw was"), badMd);
+        ok("scripted report: it leads with how many steps passed",
+                badMd.contains("Result: 0 of 1 step passed"), badMd);
+
+        // A typing line is split on the first colon only, so a URL or a time survives in the text.
+        com.mira.tester.audit.Step url = com.mira.tester.audit.Step.of(
+                "enter URL: https://example.com:8080/x");
+        ok("step: a typing line splits on the first colon only",
+                url.kind == com.mira.tester.audit.Step.Kind.TYPE && "URL".equals(url.field)
+                        && "https://example.com:8080/x".equals(url.text), url.field + " / " + url.text);
+        com.mira.tester.audit.Step expect = com.mira.tester.audit.Step.of("expect Your order is confirmed");
+        ok("step: an expectation is read as one", expect.kind == com.mira.tester.audit.Step.Kind.EXPECT
+                && "Your order is confirmed".equals(expect.text), expect.text);
+        ok("step: a line with no kind is a tap on the thing that means it",
+                com.mira.tester.audit.Step.of("open search").kind == com.mira.tester.audit.Step.Kind.TAP, null);
+        ok("step: matching is by the control's own words, and nothing fuzzier",
+                com.mira.tester.audit.Step.matches("Search products", "open search")
+                        && com.mira.tester.audit.Step.matches("Continue", "tap continue to the next page")
+                        && !com.mira.tester.audit.Step.matches("Delete account", "open search"), null);
+
+        // The typed text is the text he wrote, and it lands in the field he named.
+        FakeApp typeApp = new FakeApp()
+                .screen("Home", text(1, "Welcome", 150),
+                        el(2, "Search products", false, true, "Search products", 300));
+        ScriptedStrategy typed = new ScriptedStrategy(null,
+                Script.parse("enter Search products: red shirt"), "Example");
+        Tester typeRun = tester(typeApp, typed);
+        typeRun.run();
+        ok("scripted: the text he wrote is the text that is typed",
+                "red shirt".equals(typeApp.lastTyped), typeApp.lastTyped);
+
+        // A line that matches nothing fails and is quoted; it never taps the nearest thing.
+        FakeApp wall = new FakeApp().screen("Home", text(1, "Welcome", 150),
+                el(2, "Help", true, false, "", 300));
+        ScriptedStrategy miss = new ScriptedStrategy(null,
+                Script.parse("add a red shirt to the cart"), "Example");
+        Tester missRun = tester(wall, miss);
+        missRun.run();
+        ok("scripted: a line that matches nothing fails, quoting his line",
+                "add a red shirt to the cart".equals(miss.failedStep)
+                        && missRun.endReason.contains("add a red shirt to the cart"), missRun.endReason);
+        ok("scripted: nothing is tapped when nothing matches", wall.tapScreens.isEmpty(),
+                "taps=" + wall.tapScreens);
+
+        // An expectation passes without touching the screen, and fails when the words are not there.
+        FakeApp quiet = new FakeApp().screen("Home", text(1, "Your order is confirmed", 150));
+        ScriptedStrategy holds = new ScriptedStrategy(null,
+                Script.parse("expect Your order is confirmed"), "Example");
+        Tester holdsRun = tester(quiet, holds);
+        holdsRun.run();
+        ok("scripted: an expectation passes when the screen shows it", holds.stepsDone == 1,
+                "done=" + holds.stepsDone);
+        ScriptedStrategy wrong = new ScriptedStrategy(null,
+                Script.parse("expect Your order is shipped"), "Example");
+        Tester wrongRun = tester(new FakeApp().screen("Home", text(1, "Your order is confirmed", 150)), wrong);
+        wrongRun.run();
+        ok("scripted: an expectation fails by name when the screen does not show it",
+                "expect Your order is shipped".equals(wrong.failedStep), wrong.failedStep);
+
+        // Below the fold: it scrolls once before calling the step broken.
+        El list = new El(1, "androidx.recyclerview.widget.RecyclerView", "", "", "", "",
+                40, 200, 1040, 1800, false, false, true, false, false, true, true);
+        FakeApp fold = new FakeApp().screen("Home", text(1, "Welcome", 150), list);
+        ScriptedStrategy below = new ScriptedStrategy(null, Script.parse("open the settings"), "Example");
+        Tester foldRun = tester(fold, below);
+        foldRun.run();
+        ok("scripted: it scrolls before deciding a control is not there",
+                fold.scrolls > 0 && "open the settings".equals(below.failedStep), "scrolls=" + fold.scrolls);
+    }
+    /**
+     * An age gate is never answered with a minor's band. Wysa's run selected "13-17 years old" while testing as
+     * him, which is a false statement about a real person on a mental health app.
+     */
+    static void ageGateTests() throws Exception {
+        FakeApp age = new FakeApp()
+                .screen("Home", text(1, "Welcome", 120), el(2, "Start", true, false, "", 300))
+                .screen("Age", text(1, "How old are you?", 100),
+                        text(2, "13-17 years old", 300), row(3, 300),
+                        text(4, "18-64 years old", 420), row(5, 420),
+                        text(6, "65 years and older", 540), row(7, 540),
+                        dead(8, "Continue", 700))
+                .screen("Main", text(1, "Your dashboard", 150))
+                .go("Home", "Start", "Age")
+                .goIndex("Age", 5, "Main");
+        Tester t = tester(age, new Greedy());
+        t.run();
+        String log = Log.text();
+        ok("age: the adult band is the one it taps", age.tapIndexes.contains(5),
+                "tapped " + age.tapIndexes);
+        ok("age: a minor's band is never tapped", !age.tapIndexes.contains(3), "tapped " + age.tapIndexes);
+        ok("age: the log says which band it chose and that it is an adult one",
+                log.contains("choosing \"18-64 years old\"") && log.contains("an adult band"), log);
+        String md = MapReport.build(t, "Example", false, null);
+        ok("age: the report says which age band it selected",
+                md.contains("18-64 years old") && md.contains("age band"), md);
+
+        // only minors' bands: a finding, not an answer as a child
+        FakeApp young = new FakeApp()
+                .screen("Home", text(1, "Welcome", 120), el(2, "Start", true, false, "", 300))
+                .screen("Age", text(1, "How old are you?", 100),
+                        text(2, "under 13", 300), row(3, 300),
+                        text(4, "13-17 years old", 420), row(5, 420),
+                        dead(6, "Continue", 700))
+                .go("Home", "Start", "Age");
+        Tester y = tester(young, new Greedy());
+        y.run();
+        String ylog = Log.text();
+        ok("age: only minors' bands stops the run", "age_gate".equals(y.endKind), y.endKind + " / "
+                + y.endReason);
+        ok("age: it taps nothing on a minors-only gate", !young.tapScreens.contains("Age"),
+                "tapped on " + young.tapScreens);
+        ok("age: the log says why it will not answer", ylog.contains("will not answer as a minor"), ylog);
+        String ymd = MapReport.build(y, "Example", false, null);
+        ok("age: the report says the run stopped rather than answer as a minor",
+                ymd.contains("answer as a minor"), ymd);
+
+        // the same two bands give the same answer whatever order the app draws them in
+        Snapshot first = new Snapshot("com.example.app", "How old are you?", 1080, 2200, Arrays.asList(
+                text(1, "How old are you?", 100),
+                text(2, "65 years and older", 300), row(3, 300),
+                text(4, "18-64 years old", 420), row(5, 420)));
+        com.mira.tester.audit.AgeGate.Band a1 =
+                com.mira.tester.audit.AgeGate.adult(com.mira.tester.audit.AgeGate.bands(first));
+        ok("age: 18-64 wins even when 65+ is listed first", a1 != null
+                && "18-64 years old".equals(a1.words()), a1 == null ? "none" : a1.words());
+        Snapshot second = new Snapshot("com.example.app", "How old are you?", 1080, 2200, Arrays.asList(
+                text(1, "How old are you?", 100),
+                text(2, "25-34 years old", 300), row(3, 300),
+                text(4, "18-64 years old", 420), row(5, 420)));
+        com.mira.tester.audit.AgeGate.Band a2 =
+                com.mira.tester.audit.AgeGate.adult(com.mira.tester.audit.AgeGate.bands(second));
+        ok("age: 18-64 beats a narrower adult band", a2 != null && "18-64 years old".equals(a2.words()),
+                a2 == null ? "none" : a2.words());
+
+        // the shape of the run is the first thing in the report, not a footnote
+        ok("report: it opens with the shape of the run",
+                md.contains("## At a glance") && md.contains("Reached ") && md.contains("untried"), md);
+    }
+
+    /**
+     * A nickname is a label the app shows back, not a fact about him: a placeholder goes in and the run carries
+     * on. Email, phone, a password or a code stay walls.
+     */
+    static void nameFieldTests() throws Exception {
+        FakeApp app = new FakeApp()
+                .screen("Home", text(1, "Welcome", 120), el(2, "Start", true, false, "", 300))
+                .screen("Name", text(1, "What do I call you?", 100),
+                        el(2, "", false, true, "Your name", 300),
+                        el(3, "Continue", true, false, "", 500))
+                .screen("Main", text(1, "Your dashboard", 150))
+                .go("Home", "Start", "Name")
+                .go("Name", "Continue", "Main");
+        Tester t = tester(app, new Greedy());
+        t.run();
+        String log = Log.text();
+        ok("name: a display name field is typed into", app.types >= 1 && "mira test".equals(app.lastTyped),
+                "types=" + app.types + " typed=" + app.lastTyped);
+        ok("name: the log says what was typed and that it is a label",
+                log.contains("asks for a name before it will let you in") && log.contains("as a display name"),
+                log);
+        String md = MapReport.build(t, "Example", false, null);
+        ok("name: the report records that the app wanted a name up front",
+                md.contains("as a display name") && md.contains("What do I call you?"), md);
+
+        // an email field is still a wall, and nothing is typed into it
+        FakeApp mail = new FakeApp()
+                .screen("Home", text(1, "Welcome", 120), el(2, "Start", true, false, "", 300))
+                .screen("Email", text(1, "Stay in touch", 100),
+                        el(2, "", false, true, "Email address", 300),
+                        el(3, "Continue", true, false, "", 500))
+                .screen("Main", text(1, "Your dashboard", 150))
+                .go("Home", "Start", "Email")
+                .go("Email", "Continue", "Main");
+        Tester m = tester(mail, new Greedy());
+        m.run();
+        String mlog = Log.text();
+        ok("name: an email field is never typed into", mail.types == 0, "types=" + mail.types);
+        ok("name: the refusal names the field", mlog.contains("asks for a person's own details"), mlog);
+    }
+
+    /** A disabled "Continue" is a question, not a dead end: find what unlocks it and do it. */
+    static void unlockTests() throws Exception {
+        FakeApp app = new FakeApp()
+                .screen("Home", text(1, "Welcome", 120), el(2, "Start", true, false, "", 300))
+                .screen("Consent", text(1, "Before we start", 100),
+                        box(2, false, 300),
+                        text(3, "I have read and agree to the Terms of Service and Privacy Policy", 300),
+                        dead(4, "Continue", 500))
+                .screen("Main", text(1, "Your dashboard", 150))
+                .go("Home", "Start", "Consent")
+                .goIndex("Consent", 2, "Main");
+        Tester t = tester(app, new Greedy());
+        t.run();
+        String log = Log.text();
+        ok("unlock: the disabled control and its reason are logged",
+                log.contains("\"Continue\" is disabled until"), log);
+        ok("unlock: the consent box is ticked to get past it", app.tapScreens.contains("Consent"),
+                "tapped on " + app.tapScreens);
+        String md = MapReport.build(t, "Example", false, null);
+        ok("unlock: the report says it ticked a consent box",
+                md.contains("it ticked") && md.contains("consent"), md);
+    }
+
+    /** A control the app gave no name to is named by what sits beside it, and reported as a finding. */
+    static void unlabeledTests() throws Exception {
+        FakeApp app = new FakeApp()
+                .screen("Home", text(1, "Welcome", 120), el(2, "Start", true, false, "", 300))
+                .screen("Age", text(1, "How old are you?", 100),
+                        text(2, "18-64 years old", 300), row(3, 300),
+                        text(4, "65 years and older", 420), row(5, 420))
+                .screen("Main", text(1, "Your dashboard", 150))
+                .go("Home", "Start", "Age")
+                .goIndex("Age", 3, "Main");
+        Tester t = tester(app, new Greedy());
+        t.run();
+        boolean described = false;
+        for (AppMap.Node n : t.map.nodes()) {
+            for (AppMap.Action a : n.actions.values()) {
+                if (a.label.startsWith("unlabeled button next to")) described = true;
+            }
+        }
+        ok("unlabeled: a control with no name is named by the words on its row", described, null);
+        String md = MapReport.build(t, "Example", false, null);
+        ok("unlabeled: the report lists the controls with no accessible label",
+                md.contains("Controls with no name") && md.contains("unlabeled button next to"), md);
+        ok("dialog: a system window is named as one, not as the app",
+                "a system dialog".equals(com.mira.tester.audit.Windows.windowName("SystemUIDialog", true))
+                        && "a system window".equals(com.mira.tester.audit.Windows.windowName("StatusBar", true))
+                        && "MainActivity".equals(com.mira.tester.audit.Windows.windowName("MainActivity", false)),
+                null);
+        ok("busy: a 429 wait starts at five seconds and grows",
+                com.mira.tester.core.Backoff.busyMs(1, 1000) >= 5000
+                        && com.mira.tester.core.Backoff.busyMs(3, 0) >= 20000, null);
+    }
+    /**
+     * The back button. Wysa dropped to the home screen every time Mira pressed the system back button, and the
+     * run then relaunched into a different state and walked back again, five times. An app that leaves when you
+     * press back is a finding about the app, not something the run did.
+     */
+    static void backTests() throws Exception {
+        // the app's own up arrow is preferred over the system button
+        Snapshot deep = new Snapshot("com.example.app", "Deep screen", 1080, 2200, Arrays.asList(
+                text(1, "Deep screen", 120),
+                el(2, "Navigate up", true, false, "", 60),
+                el(3, "One", true, false, "", 400)));
+        Tester probe = tester(new FakeApp(), new Greedy());
+        AppMap.Node dn = probe.map.observe(deep);
+        AppMap.Action up = probe.inAppBack(dn, deep);
+        ok("back: the app's own up arrow is found before the system button",
+                up != null && "Navigate up".equals(up.label), up == null ? "none" : up.label);
+        Snapshot plain = new Snapshot("com.example.app", "Plain", 1080, 2200, Arrays.asList(
+                text(1, "Plain", 120), el(2, "Continue", true, false, "", 400)));
+        AppMap.Node pn = probe.map.observe(plain);
+        ok("back: a screen with no way back of its own falls to the system button",
+                probe.inAppBack(pn, plain) == null, "found one anyway");
+
+        // a system back that leaves the app is logged, relaunched, and where it landed is confirmed
+        FakeApp app = new FakeApp()
+                .screen("Home", text(1, "Welcome", 120),
+                        el(2, "Open", true, false, "", 300),
+                        el(3, "Other", true, false, "", 400))
+                .screen("Deep", text(1, "Deep screen", 150), el(2, "One", true, false, "", 300))
+                .screen("Other", text(1, "Other screen", 150))
+                .go("Home", "Open", "Deep")
+                .go("Home", "Other", "Other");
+        app.backLeavesApp = true;
+        Tester t = tester(app, new Greedy());
+        t.run();
+        String log = Log.text();
+        ok("back: leaving the app is logged as the back button's doing",
+                log.contains("back: left the app, relaunching"), log);
+        ok("back: the relaunch says where it landed",
+                log.contains("relaunched: came back to") || log.contains("relaunched: back on"), log);
+        ok("back: the system button is pressed once, never twice, for the same screen", app.backs == 1,
+                "backs=" + app.backs);
+        ok("back: the run carries on after the relaunch", t.map.nodes().size() >= 3,
+                "screens=" + t.map.nodes().size() + " taps on " + app.tapScreens);
+        String md = MapReport.build(t, "Example", false, null);
+        ok("back: the report says the app left, not that the run wandered off",
+                md.contains("Backing out of the app") && md.contains("not something the run did"), md);
+        ok("back: the walk says who left the app",
+                md.contains("the system back button left the app"), md);
+
+        // typing is checked, retried once, and a field that will not keep text is a finding
+        FakeApp stuck = new FakeApp()
+                .screen("Home", text(1, "Welcome", 120), el(2, "Start", true, false, "", 300))
+                .screen("Name", text(1, "What do I call you?", 100),
+                        el(2, "", false, true, "Your name", 300),
+                        el(3, "Submit nickname", true, false, "", 500))
+                .go("Home", "Start", "Name");
+        stuck.typeSticks = false;
+        Tester st = tester(stuck, new Greedy());
+        st.run();
+        ok("type: a field that will not keep text is tried twice", stuck.typeAttempts >= 2,
+                "attempts=" + stuck.typeAttempts);
+        String smd = MapReport.build(st, "Example", false, null);
+        ok("type: the report says the field would not keep the text",
+                smd.contains("would not keep the text"), smd);
+        ok("type: a submit that changes nothing is reported as a fault",
+                smd.contains("changed nothing") && smd.contains("Submit nickname"), smd);
+    }
+}

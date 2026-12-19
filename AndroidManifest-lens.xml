@@ -1,0 +1,102 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="com.mira.lens">
+
+    <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
+
+    <application
+        android:name="com.mira.tester.app.MiraApp"
+        android:allowBackup="false"
+        android:icon="@mipmap/ic_launcher_lens"
+        android:label="@string/app_name_lens"
+        android:supportsRtl="true"
+        android:extractNativeLibs="true"
+        android:theme="@style/MiraTheme">
+
+        <!-- The on-device text reader (bundled ML Kit) initialises itself through this provider, and finds
+             its components through this service. Both are declared by the libraries' own manifests; this
+             build has no manifest merger, so they are written here by hand. -->
+        <provider
+            android:name="com.google.mlkit.common.internal.MlKitInitProvider"
+            android:authorities="com.mira.lens.mlkitinitprovider"
+            android:exported="false"
+            android:initOrder="99" />
+
+        <service
+            android:name="com.google.mlkit.common.internal.MlKitComponentDiscoveryService"
+            android:directBootAware="true"
+            android:exported="false">
+            <meta-data
+                android:name="com.google.firebase.components:com.google.mlkit.common.internal.CommonComponentRegistrar"
+                android:value="com.google.firebase.components.ComponentRegistrar" />
+            <meta-data
+                android:name="com.google.firebase.components:com.google.mlkit.vision.text.internal.TextRegistrar"
+                android:value="com.google.firebase.components.ComponentRegistrar" />
+            <meta-data
+                android:name="com.google.firebase.components:com.google.mlkit.vision.common.internal.VisionCommonRegistrar"
+                android:value="com.google.firebase.components.ComponentRegistrar" />
+        </service>
+
+        <activity
+            android:name="com.google.android.gms.common.api.GoogleApiActivity"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar"
+            android:exported="false" />
+
+        <activity
+            android:name="com.mira.tester.app.MainActivity"
+            android:exported="true"
+            android:label="@string/app_name_lens">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+
+        <activity
+            android:name="com.mira.tester.app.ReportActivity"
+            android:exported="false"
+            android:label="@string/app_name_lens" />
+
+        <activity
+            android:name="com.mira.tester.app.LogActivity"
+            android:exported="false"
+            android:label="@string/app_name_lens" />
+
+        <provider
+            android:name="com.mira.tester.app.ShareProvider"
+            android:authorities="com.mira.lens.share"
+            android:exported="false"
+            android:grantUriPermissions="true" />
+
+        <service
+            android:name="com.mira.tester.app.MiraService"
+            android:exported="true"
+            android:label="@string/a11y_label_lens"
+            android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
+            <intent-filter>
+                <action android:name="android.accessibilityservice.AccessibilityService" />
+            </intent-filter>
+            <meta-data
+                android:name="android.accessibilityservice"
+                android:resource="@xml/mira_accessibility" />
+        </service>
+
+        <service
+            android:name="com.mira.tester.app.BubbleService"
+            android:exported="false"
+            android:foregroundServiceType="specialUse">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="floating controller for an app UX test" />
+        </service>
+        <activity
+            android:name="com.mira.tester.app.ShotsActivity"
+            android:exported="false"
+            android:label="@string/app_name_lens" />
+    </application>
+</manifest>

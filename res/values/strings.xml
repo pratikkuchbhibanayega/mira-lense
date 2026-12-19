@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Mira</string>
+    <string name="a11y_label">Mira chatbot QA tester</string>
+    <string name="a11y_desc">Lets Mira read your chatbot app\'s chat, type the tester\'s messages and tap send or quick replies so it can run a test and write a QA report.</string>
+    <string name="app_name_lens">Mira Lens</string>
+    <string name="a11y_label_lens">Mira Lens app tester</string>
+    <string name="a11y_desc_lens">Lets Mira Lens read the app under test, tap its controls and type into its search boxes so it can explore the app and write a UX report.</string>
+</resources>

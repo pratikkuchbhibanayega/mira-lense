@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="mira_bg">#E7E6E3</color>
+    <color name="mira_surface">#FFFFFF</color>
+    <color name="mira_blue">#2A3AA5</color>
+    <color name="mira_ink">#16171D</color>
+</resources>

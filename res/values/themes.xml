@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!--
+      The palette is a light one on purpose: white cards on a warm grey page. Dark mode would need
+      its own palette and its own contrast pass, so the app pins itself to light instead of letting
+      the system tint half of it.
+    -->
+    <style name="MiraTheme" parent="@android:style/Theme.Material.Light.NoActionBar">
+        <item name="android:windowBackground">@color/mira_bg</item>
+        <item name="android:colorAccent">@color/mira_blue</item>
+        <item name="android:statusBarColor">@color/mira_bg</item>
+        <item name="android:navigationBarColor">@color/mira_bg</item>
+        <item name="android:windowLightStatusBar">true</item>
+        <item name="android:windowLightNavigationBar">true</item>
+        <item name="android:forceDarkAllowed">false</item>
+        <item name="android:windowActionModeOverlay">true</item>
+    </style>
+</resources>

@@ -1,0 +1,1519 @@
+package com.mira.tester.map;
+
+import com.mira.tester.audit.AgeGate;
+import com.mira.tester.audit.AppUi;
+import com.mira.tester.audit.El;
+import com.mira.tester.audit.Labels;
+import com.mira.tester.audit.Unlock;
+import com.mira.tester.audit.Judge;
+import com.mira.tester.audit.Snapshot;
+import com.mira.tester.audit.SystemDialog;
+import com.mira.tester.audit.LoginGate;
+import com.mira.tester.audit.Understand;
+import com.mira.tester.core.Backoff;
+import com.mira.tester.core.Llm;
+import com.mira.tester.core.Log;
+
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Locale;
+import java.util.regex.Pattern;
+
+/**
+ * The app tester's driver. The unit of work is a transition, not a turn:
+ *
+ *   read the screen, record it in the map, choose an action, record what the screen became, judge that edge.
+ *
+ * There is no conversation anywhere in here. The state is the map. A screen with nothing new is not a reason to
+ * stop: it is a reason to walk back to the nearest screen in the map that still has something untried. The run
+ * ends when nothing untried is reachable, or when the clock says so.
+ */
+public final class Tester {
+
+    /** Controls that lead to money, an account, a commitment or something published to other people. */
+    private static final Pattern WALL = Pattern.compile("(?i)(^|\\W)(pay|payment|buy|purchase|checkout|"
+            + "place order|order now|subscribe|subscription|upgrade|premium|pro trial|free trial|add card|"
+            + "card details|billing|sign ?up|sign ?in|log ?in|login|create account|register|"
+            + "continue with google|continue with facebook|continue with apple|allow|permission|delete|remove|"
+            + "unsubscribe|post|publish|share|send|call|dial|invite|block|report|log ?out|sign ?out)(\\W|$)");
+
+    /**
+     * Fields that ask for something true about the person. These are the only fields Mira will not type into:
+     * the probe is harmless, but a real app would take it as a number, a code or a date of birth, and that is
+     * the user's own information. The test is whether the app learns something true, not whether the field has
+     * a friendly name.
+     */
+    private static final Pattern IDENTITY_FIELD = Pattern.compile("(?i)(e-?mail|phone|mobile|contact number|"
+            + "user ?name|address|city|state|pin ?code|zip|postal|password|passcode|one[- ]?time|otp|"
+            + "verification code|\\bcode\\b|cvv|card|expiry|expires|ifsc|account number|aadhaar|aadhar|"
+            + "\\bpan\\b|ssn|date of birth|dob|birth|age|gender|salary|upi|iban|routing|tax|gst|passport|"
+            + "licen[cs]e number)");
+
+    /**
+     * Fields that only want a label the app shows back: a nickname, a display name, "what do I call you". A
+     * nickname is not a fact about him, so a placeholder gets past it and the run carries on. It is logged and
+     * reported, because an app that wants a name before it will let you in is worth knowing about.
+     */
+    private static final Pattern LABEL_FIELD = Pattern.compile("(?i)(nick ?name|display name|preferred name|"
+            + "what do i call you|call you|your name|first name|full name|persona|chat name|screen name|"
+            + "profile name|buddy name|name\\b)");
+
+    /** Actions that may not come back: taking one mid-run ends the run, so they go last. */
+    private static final Pattern ONE_WAY = Pattern.compile("(?i)(^|\\W)(log ?out|sign ?out|logout|signout|"
+            + "delete account|delete my account|clear (all )?(data|history|chat)|reset|start over|"
+            + "uninstall|exit|quit|close app|deactivate|disable account)(\\W|$)");
+
+    /**
+     * Screens that are legal text: terms, privacy, cookies, licences, agreements. A person testing the app's
+     * experience learns nothing there, so Mira records the screen, backs out and carries on.
+     */
+    private static final Pattern LEGAL = Pattern.compile("(?i)(terms( of (service|use))?|conditions|"
+            + "privacy|policy|cookies?|eula|licen[cs]e|licences|legal|agreement|disclaimer|imprint)");
+
+    /** Ways past a gate that do not commit to anything: the escape hatches apps offer and people use. */
+    private static final Pattern ESCAPE = Pattern.compile("(?i)(^|\\W)(skip|not now|maybe later|later|"
+            + "no thanks|no, thanks|continue without|without code|without a code|close|dismiss|not right now|"
+            + "remind me later|maybe next time)(\\W|$)|^(x|\\u00d7)$");
+
+    /** A control inside the app that goes back a screen: an up arrow, a back control. */
+    private static final Pattern UP_WORDS = Pattern.compile("(?i)^(navigate up|up|back|go back|back arrow|"
+            + "arrow back|previous|previous screen|return)$|^[\\u2190\\u2039\\u276e\\u276c\\u21e6\\u25c0\\u00ab<]$");
+
+    /** A control inside the app that closes what is on screen. */
+    private static final Pattern CLOSE_WORDS = Pattern.compile("(?i)^(close|dismiss|x|\\u00d7|\\u2715|\\u2716)$");
+
+    /** A control that carries a form forward, so a tap that does nothing on it is worth reporting. */
+    private static final Pattern SUBMIT = Pattern.compile("(?i)^(submit|save|confirm|create|join|start|continue|"
+            + "next|done|finish|apply)(\\s+\\w+){0,2}$");
+
+    /** A probe that cannot be mistaken for a person's real information. */
+    public static final String PROBE = "mira test";
+
+    public interface Listener {
+        void status(String text);
+
+        void log(String kind, String text);
+    }
+
+    private final AppUi ui;
+    private final Strategy strategy;
+    private final Listener listener;
+    private final String targetPkg;
+    /** The model Mira thinks with. Both passes use it: understanding a screen, then choosing an action. */
+    public Llm llm;
+    /** The app's name, for the prompts. */
+    public String appName = "";
+
+    /** What the app asked the phone for, in the order it asked: reported as findings, never granted. */
+    public final java.util.List<String> dialogs = new java.util.ArrayList<String>();
+
+    public final AppMap map = new AppMap();
+    public long budgetMs = 10 * 60 * 1000L;
+    public int maxTransitions = 80;
+    public long settleMs = 5000;
+    /** How long the screen must be still before Mira reads it: no change for this long. */
+    public long quietMs = 600;
+    /** Never read sooner than this after an action, even if the screen looks still. */
+    public long settleFloorMs = 400;
+    /** Never wait longer than this for a screen to stop moving. */
+    public long settleCapMs = 3000;
+    /** Never issue two actions closer together than this. */
+    public long minActionGapMs = 1000;
+    private long lastActionAt = 0;
+    /** How long a screen is given to draw before it is called unreadable: a slow screen is not an empty one. */
+    public long emptyWaitMs = 10000;
+    /** How often the tree is read again while waiting for a screen to draw. */
+    public long drawPollMs = 200;
+    public long stillMs = 400;
+    public long launchSettleMs = 1200;
+    public volatile boolean stopFlag = false;
+    public volatile boolean pauseFlag = false;
+    /** True when the run has stopped and is asking the person to take it somewhere it cannot reach. */
+    public volatile boolean helpNeeded = false;
+    public volatile String helpReason = "";
+
+    public String endKind = "";
+    public String endReason = "";
+    public int transitions = 0;
+    public long startedAt = 0;
+    public String startScreen = "";
+    /** The generation of the read the run is acting on: an element from an older read is never used. */
+    private int genNow = 0;
+
+    private int modelFailures = 0;
+    private int blockedTries = 0;
+    private int relaunches = 0;
+    private int noChoice = 0;
+    private String here = "";
+    private final List<AppMap.Edge> story = new ArrayList<AppMap.Edge>();
+
+    public Tester(AppUi ui, Strategy strategy, String targetPkg, Listener listener) {
+        this.ui = ui;
+        this.strategy = strategy;
+        this.targetPkg = targetPkg == null ? "" : targetPkg;
+        this.listener = listener;
+    }
+
+    /** The state of the run without the map counts, for a panel that shows the counts beside it. */
+    public String phaseShort() {
+        if (helpNeeded) return "paused";
+        long left = Math.max(0, budgetMs - (System.currentTimeMillis() - startedAt));
+        String wait = strategy.waiting();
+        if (wait != null && wait.length() > 0) return wait;
+        return strategy.phase() + " \u00b7 " + (left / 60000) + ":"
+                + String.format(Locale.US, "%02d", (left / 1000) % 60) + " left";
+    }
+
+    public String phase() {
+        if (helpNeeded) return "Needs you: " + helpReason;
+        long left = Math.max(0, budgetMs - (System.currentTimeMillis() - startedAt));
+        String wait = strategy.waiting();
+        if (wait != null && wait.length() > 0) return wait;
+        return strategy.phase() + " \u00b7 " + map.nodes().size() + " screens \u00b7 "
+                + (left / 60000) + ":" + String.format(Locale.US, "%02d", (left / 1000) % 60) + " left";
+    }
+
+    public float progress() {
+        if (startedAt == 0) return 0f;
+        float byTime = Math.min(1f, (System.currentTimeMillis() - startedAt) / (float) budgetMs);
+        float byWork = Math.min(1f, transitions / (float) Math.max(1, maxTransitions));
+        return Math.max(byTime, byWork);
+    }
+
+    public void extend(long extraMs) {
+        budgetMs += extraMs;
+    }
+
+    /** The story so far, one line per transition: an appendix for the report, never its body. */
+    /** Where the pictures go. Null in a run without a camera, which is every harness test. */
+    public interface Shotter {
+        String shot(String label, boolean failed);
+    }
+
+    public Shotter shotter;
+    private final java.util.List<String> shotNames = new java.util.ArrayList<String>();
+    private int shotCount = 0;
+
+    /** The pictures this run took, in order. */
+    public java.util.List<String> shotNames() {
+        return shotNames;
+    }
+
+    /** False while the screen in front is not the app's, or is a wall Mira has flagged. */
+    private boolean lastScreenSafe = true;
+
+    private void capture(String label, boolean failed) {
+        if (shotter == null || shotCount >= 12) return;
+        // A picture is a copy of whatever is on the phone. A login screen, a private chat or a system prompt
+        // has no business being saved, so anything flagged as a wall, and anything that is not the app under
+        // test, is never captured.
+        if (!lastScreenSafe) {
+            Log.add("shot: not taken - the screen in front is not the app's, or it is a wall");
+            return;
+        }
+        try {
+            String name = shotter.shot(label, failed);
+            if (name != null) {
+                shotNames.add(name);
+                shotCount++;
+            }
+        } catch (Exception ignored) {
+            // a picture is evidence, never a reason for a run to fail
+        }
+    }
+
+    /** Every word this run has seen on screen, capped. Used to tell a bad expectation from a broken app. */
+    private final StringBuilder seen = new StringBuilder();
+
+    public String seenText() {
+        return seen.toString();
+    }
+
+    private void remember(Snapshot s) {
+        if (s == null || seen.length() > 60000) return;
+        for (com.mira.tester.audit.El e : s.els) {
+            String label = e.label();
+            if (label.length() > 0) seen.append(label).append(' ');
+        }
+    }
+
+    /** The fingerprint of the screen in front, so a report can name the screen a run stopped on. */
+    public String screenHere() {
+        return here;
+    }
+
+    public List<String> storyLines() {
+        List<String> out = new ArrayList<String>();
+        for (AppMap.Edge e : story) {
+            StringBuilder b = new StringBuilder();
+            b.append(e.step).append(". ");
+            AppMap.Node from = map.node(e.from);
+            String here = from == null ? "?" : from.name();
+            if ("back".equals(e.action.kind)) {
+                b.append("went back from \"").append(here).append('"');
+            } else {
+                b.append(e.action.words()).append(" on \"").append(here).append('"');
+            }
+            if (e.navigated()) {
+                AppMap.Node to = map.node(e.to);
+                b.append(" \u2192 the screen went to \"").append(to == null ? "?" : to.name()).append('"');
+            } else if ("same".equals(e.outcome) && "type".equals(e.action.kind)) {
+                // Typing that the field took is not a failed step: the screen simply stays where it is.
+                b.append(from != null && from.typeFailed.length() > 0
+                        ? " and the field would not keep it"
+                        : ", and the field took the text");
+            } else if ("same".equals(e.outcome)) {
+                b.append(" and nothing happened");
+            } else if ("wall".equals(e.outcome) || "blocked".equals(e.outcome)) {
+                b.append(" \u2192 left alone: ").append(e.why);
+            } else if ("left_app".equals(e.outcome)) {
+                b.append("back".equals(e.action.kind)
+                        ? " \u2192 the system back button left the app, so Mira relaunched"
+                        : " \u2192 the screen left the app");
+            }
+            if (e.misleading) b.append(" (not what it looked like)");
+            out.add(b.toString());
+        }
+        return out;
+    }
+
+    public void run() {
+        run(true);
+    }
+
+    /**
+     * Continue: the person has taken the app to a screen Mira could not reach, so it adopts whatever is on
+     * screen now, builds that screen's checklist and carries on. The map it built before the pause is kept:
+     * this is a continuation, not a fresh run.
+     */
+    /** True when there is a map to carry on with. A run that never saw a screen has nothing to adopt. */
+    /** The strategy in charge, so the panel can ask it what it is on. */
+    public Strategy strategy() { return strategy; }
+
+    /** True when the run is paused on a scripted step that a person could skip. */
+    public boolean canSkip() {
+        return strategy instanceof ScriptedStrategy && ((ScriptedStrategy) strategy).canSkipStep()
+                && (pauseFlag || helpNeeded);
+    }
+
+    /** Skips the step Mira is stuck on and lets the run carry on. False when there is no such step. */
+    public boolean skipStep() {
+        if (!(strategy instanceof ScriptedStrategy)) return false;
+        boolean ok = ((ScriptedStrategy) strategy).skipStep();
+        if (ok) {
+            helpNeeded = false;
+            helpReason = "";
+            pauseFlag = false;
+        }
+        return ok;
+    }
+
+    public boolean canContinue() {
+        return !map.nodes().isEmpty();
+    }
+
+    public void resumePlanner() {
+        strategy.resume();
+        helpNeeded = false;
+        helpReason = "";
+        pauseFlag = false;
+        noChoice = 0;
+        Log.add("resumed by you: adopting the screen in front and carrying on with the same map ("
+                + map.line() + ")");
+    }
+
+    /** Stop and ask the person to drive: honest, specific, and only when Mira truly cannot go on. */
+    private void pauseForHelp(String reason) {
+        helpReason = reason;
+        helpNeeded = true;
+        pauseFlag = true;
+        Log.add("needs you: " + reason);
+        say("Needs you: " + reason);
+    }
+
+    public void run(boolean fresh) {
+        startedAt = System.currentTimeMillis();
+        stopFlag = false;
+        try {
+            if (fresh) {
+                if (!ui.launch(targetPkg)) {
+                    Log.add("launch: " + targetPkg + " has no launch screen Mira can ask for, so it carries "
+                            + "on with the screen in front");
+                }
+                sleep(launchSettleMs);
+            } else {
+                Log.add("=== continue ===");
+            }
+            while (!stopFlag) {
+                if (pauseFlag) {
+                    say(helpNeeded ? "Needs you: " + helpReason : "Paused \u00b7 " + phase());
+                    // Waiting for a person ends this loop: Continue starts a fresh one on the same map. A manual
+                    // pause keeps the loop alive, which is what makes Pause/Resume work mid-run.
+                    if (helpNeeded) break;
+                    sleep(400);
+                    continue;
+                }
+                if (System.currentTimeMillis() - startedAt > budgetMs) {
+                    end("time", "The " + (budgetMs / 60000) + " minute run finished. " + map.line() + ".");
+                    break;
+                }
+                if (transitions >= maxTransitions) {
+                    end("budget", "Reached the limit of " + maxTransitions + " transitions. " + map.line() + ".");
+                    break;
+                }
+                if (strategy.done()) {
+                    end("done", strategy instanceof ScriptedStrategy
+                            ? scriptReason((ScriptedStrategy) strategy) : "The strategy has nothing left.");
+                    break;
+                }
+                Snapshot now = ui.read();
+                genNow = now.gen;
+                // A screen that has just changed and has nothing to press is a screen that has not finished
+                // drawing: the words arrive first, the buttons after them. Judging a step against that is how
+                // a real button gets reported missing. Wait for the controls, up to the same window.
+                if (clickables(now) == 0 && System.currentTimeMillis() - lastActionAt < emptyWaitMs) {
+                    Snapshot drawn = waitForControls(now);
+                    if (stopFlag || pauseFlag) continue;
+                    now = drawn;
+                    genNow = now.gen;
+                }
+                if (now.els.isEmpty()) {
+                    // An empty read is never a cue to act: no tap, no back, no guess. A slow screen and an
+                    // unreadable one look the same for a moment, so wait, look again, and decide from the map.
+                    String where = now.screen == null || now.screen.length() == 0 ? "this screen" : "\"" + now.screen + "\"";
+                    Log.add("read: nothing on " + where + " yet; waiting up to " + (emptyWaitMs / 1000)
+                            + " s for it to draw");
+                    say("Waiting for the screen to load");
+                    Snapshot again = readDrawn(where);
+                    if (stopFlag || pauseFlag) continue;   // a person stopped or paused while Mira waited
+                    Log.add("read: after the wait, " + (again.els.isEmpty() ? "still nothing"
+                            : again.els.size() + " elements") + " on " + where);
+                    if (again.els.isEmpty() && strategy instanceof ScriptedStrategy) {
+                        // The scripted strategy records this screen as unreadable against the step in front of
+                        // it and moves on, so it has to see the empty read rather than a wait loop here.
+                        now = again;
+                    } else if (again.els.isEmpty()) {
+                        boolean left = map.anyUntried() || map.anySafeUntried() || !map.unfinished().isEmpty();
+                        if (!left) {
+                            if (transitions == 0) {
+                                end("unreadable", "Mira cannot read this app: " + where + " shows nothing to "
+                                        + "accessibility, so there is nothing to test. That is a finding about "
+                                        + "the app, not a finished run.");
+                            } else {
+                                end("covered", "Nothing untried is left anywhere Mira can reach. The last screen "
+                                        + where + " could not be read, so it is counted as unread rather than "
+                                        + "untested. " + map.line() + ".");
+                            }
+                            break;
+                        }
+                        if (!again.pkg.equals(targetPkg) && again.pkg.length() > 0 && relaunches < 3
+                                && ui.launch(targetPkg)) {
+                            relaunches++;
+                            Log.add("read: " + where + " is not the app under test; bringing \"" + shortName()
+                                    + "\" back and carrying on with the same map");
+                            sleep(launchSettleMs);
+                            continue;
+                        }
+                        pauseForHelp("I cannot read " + where + ": it is in front of me and shows nothing I "
+                                + "can name, and there is still something to test. Take me to a screen you want "
+                                + "tested and press Continue.");
+                        break;
+                    }
+                    now = again;
+                    genNow = now.gen;
+                }
+                if (stopFlag || pauseFlag) continue;
+                // A system dialog is neither the app nor a screen of it. Decline it, remember what it asked
+                // for, and carry on: treating it as "the app went away" is how a run died at the front door.
+                if (SystemDialog.isSystem(now.pkg) || SystemDialog.looksLikePermissionAsk(now.els)) {
+                    El deny = SystemDialog.decline(now.els);
+                    AppMap.Node on = map.node(here);
+                    if (deny != null) {
+                        String what = SystemDialog.asked(now);
+                        if (!dialogs.contains(what)) dialogs.add(what);
+                        Log.add("system dialog: the app asked for " + what
+                                + (on == null ? "" : " on \"" + on.name() + "\"")
+                                + "; Mira declined it (\"" + deny.label() + "\") and carries on");
+                        say("Declined the app's request for " + what);
+                        ui.tap(deny.index);
+                        lastActionAt = System.currentTimeMillis();
+                        transitions++;
+                        sleep(stillMs);
+                        continue;
+                    }
+                    if (SystemDialog.isSystem(now.pkg)) {
+                        Log.add("system dialog: nothing to decline on it, so Mira backs out of it");
+                        ui.back();
+                        sleep(stillMs);
+                        continue;
+                    }
+                }
+                if (!now.pkg.equals(targetPkg) && now.pkg.length() > 0) {
+                    if ((map.anyUntried() || map.anySafeUntried()) && relaunches < 3) {
+                        relaunches++;
+                        Log.add("left the app (" + now.pkg + "); bringing \"" + shortName() + "\" back and "
+                                + "carrying on with the same map");
+                        say("Bringing the app back");
+                        relaunchAndConfirm(map.node(here));
+                        continue;
+                    }
+                    end("left_app", "The screen belongs to another app (" + now.pkg + ") and Mira could not "
+                            + "bring \"" + shortName() + "\" back. " + map.line() + ".");
+                    break;
+                }
+                remember(now);
+                lastScreenSafe = now.pkg != null && now.pkg.equals(targetPkg);
+                int before = map.nodes().size();
+                AppMap.Node node = map.observe(now);
+                if (node.gated != null && node.gated.length() > 0) lastScreenSafe = false;
+                if (map.nodes().size() > before) capture(node.name(), false);
+                markOneWay(node);
+                here = node.fingerprint;
+                if (isLegal(now)) {
+                    node.legal = true;
+                    transitions++;
+                    Log.add("legal: \"" + node.name() + "\" is legal text; recorded, backed out of, not explored");
+                    say("Left the legal text alone");
+                    ui.back();
+                    sleep(stillMs);
+                    continue;
+                }
+                String gate = LoginGate.detect(now);
+                if (gate.length() > 0) {
+                    node.gateAsked = true;
+                    node.gated = gate;
+                    AppMap.Action hatch = escapeHatch(node);
+                    if (hatch != null && !map.tried(node.fingerprint, hatch.key)) {
+                        // A gate with a way past is not a wall: take the hatch, keep the finding, carry on.
+                        node.gatedSkip = hatch.label;
+                        Log.add("gate: \"" + node.name() + "\" shows " + gate + "; taking the escape hatch \""
+                                + hatch.label + "\" instead of asking");
+                        transition(node, hatch, now);
+                        continue;
+                    }
+                    if (hatch != null) {
+                        // The way past was already taken. Taking it again only bounces between two screens until
+                        // the action budget is gone, which wastes the run and makes the report describe a loop.
+                        node.gatedSkip = hatch.label;
+                        Log.add("gate: the way past \"" + hatch.label + "\" on \"" + node.name()
+                                + "\" was already taken, so Mira leaves this screen and looks elsewhere");
+                        if (walkBackForMore(true)) continue;
+                        end("covered", "Everything Mira is willing to try has been tried. \"" + node.name()
+                                + "\" still shows " + gate + ", which Mira never types, and its way past was "
+                                + "already taken, so nothing new is behind it. " + map.line() + ".");
+                        break;
+                    }
+                    pauseForHelp("This screen needs you: it shows " + gate + ", and Mira never types a login, a "
+                            + "code or a password. There is no way past it on this screen. Get through it, open "
+                            + "the screen you want tested, and press Continue. Everything Mira has mapped so far "
+                            + "is kept.");
+                    break;
+                }
+                // An age or demographic gate is never answered with a minor's band.
+                String age = ageStep(node, now);
+                if ("stop".equals(age)) break;
+                if ("act".equals(age)) continue;
+                // A name field is a label, not a fact about him: a placeholder gets past it.
+                String named = nameStep(node, now);
+                if ("act".equals(named)) continue;
+                // The obvious way forward is disabled: find what unlocks it before going anywhere else.
+                String unlock = unlockStep(node, now);
+                if ("stop".equals(unlock)) break;
+                if ("act".equals(unlock)) continue;
+                if (!node.understood) {
+                    if (!understand(node)) continue;
+                }
+                if (map.nodes().size() == 1 && startScreen.length() == 0) {
+                    // the fingerprint, not the name: two screens can share a name, and the report draws the
+                    // tree from the screen the run actually started on
+                    startScreen = node.fingerprint;
+                    say("Exploring " + shortName() + " \u00b7 " + node.name());
+                }
+                List<AppMap.Action> untried = map.untriedSafe(node);
+                if (untried.isEmpty() && !map.anySafeUntried()) untried = map.untried(node);
+                AppMap.Action chosen;
+                try {
+                    chosen = strategy.choose(map, node, untried, now);
+                    modelFailures = 0;
+                } catch (Exception e) {
+                    modelFailures++;
+                    String why = e.getMessage() == null ? e.toString() : e.getMessage();
+                    long wait = Backoff.waitMs(modelFailures, 0);
+                    boolean budgetLeft = System.currentTimeMillis() - startedAt < budgetMs;
+                    Log.add("model: call failed (" + why + "), waiting " + Backoff.words(wait) + " (failure "
+                            + modelFailures + ")");
+                    say("waiting for the model (retry " + modelFailures + ", " + Backoff.words(wait) + ")");
+                    if (!budgetLeft) {
+                        end("error", "The model kept failing until the time ran out: " + why);
+                        break;
+                    }
+                    sleep(wait);
+                    continue;
+                }
+                if (chosen == null || "stop".equals(chosen.kind)) {
+                    if (strategy instanceof ScriptedStrategy && !strategy.done()) {
+                        // The step was recorded and the script moved on. Nothing else to do here: read the
+                        // screen again and take the next step.
+                        continue;
+                    }
+                    if (strategy.done()) {
+                        end("done", strategy instanceof ScriptedStrategy
+                                ? scriptReason((ScriptedStrategy) strategy) : "Nothing worth trying here.");
+                        break;
+                    }
+                    // Nothing chosen here yet. A scripted run gets its honest attempts on this screen before
+                    // Mira gives up on it and looks elsewhere.
+                    noChoice++;
+                    if (untried.isEmpty() || noChoice > 4) {
+                        noChoice = 0;
+                        if (!walkBackForMore()) {
+                            finishOrAsk();
+                            break;
+                        }
+                    }
+                    continue;
+                }
+                noChoice = 0;
+                if ("back".equals(chosen.kind)) {
+                    walkBack(chosen);
+                    continue;
+                }
+                transition(node, chosen, now);
+            }
+            if (stopFlag && endKind.length() == 0) end("manual", "Stopped by you.");
+        } catch (Exception e) {
+            String m = e.getMessage() == null ? e.toString() : e.getMessage();
+            Log.add("run failed: " + m);
+            end("error", "Mira could not carry on: " + m);
+        }
+        // The screen the run stopped on, kept as a picture: a failure is worth more with the screen that caused
+        // it than with a description of it.
+        if (strategy instanceof ScriptedStrategy) {
+            ScriptedStrategy sc = (ScriptedStrategy) strategy;
+            if (sc.failedStep.length() > 0) capture(sc.failedStep, true);
+        }
+        if (endKind.length() == 0 && !helpNeeded) end("done", "The run finished. " + map.line() + ".");
+        if (endKind.length() == 0) Log.add("paused for you; the map is kept (" + map.line() + ")");
+    }
+
+    /** Flag the actions that may not come back. */
+    private void markOneWay(AppMap.Node node) {
+        for (AppMap.Action a : node.actions.values()) {
+            if (!"tap".equals(a.kind)) continue;
+            if (ONE_WAY.matcher(a.label == null ? "" : a.label).find()) a.oneWay = true;
+        }
+    }
+
+    /**
+     * Build this screen's checklist the way a person reads it: look at what is there, scroll down, add what
+     * appears, and keep going until the screen stops offering anything new. Most screens continue below the
+     * fold, and a checklist built from the first view is a checklist of the top half.
+     */
+    private List<El> buildChecklist(AppMap.Node node) throws Exception {
+        node.checklistBuilt = true;
+        List<El> all = new ArrayList<El>();
+        java.util.Set<Integer> have = new java.util.HashSet<Integer>();
+        int before = node.actions.size();
+        for (int i = 0; i < 4; i++) {
+            Snapshot here = i == 0 ? readDrawn("\"" + node.name() + "\"") : ui.read();
+            if (!here.fingerprint().equals(node.fingerprint)) break;   // the screen changed under us
+            addEls(all, have, here);
+            ui.scroll();
+            Snapshot next = ui.read();
+            addEls(all, have, next);
+            AppMap.Node seen = map.observe(next);
+            for (AppMap.Action a : seen.actions.values()) {
+                String region = seen.regions.get(a.key);
+                map.addAction(node, a, region);                // found, capped by region, counted if it does not fit
+            }
+            if (node.actions.size() == before) break;
+            before = node.actions.size();
+        }
+        ui.toTop();                                                 // back to the top of the screen
+        markOneWay(node);
+        Log.add("checklist: \"" + node.name() + "\" has " + node.actions.size() + " elements, "
+                + untriedCount(node) + " to test");
+        return all;
+    }
+
+    private static void addEls(List<El> all, java.util.Set<Integer> have, Snapshot s) {
+        for (El e : s.els) if (have.add(e.index)) all.add(e);
+    }
+
+    /**
+     * Understand before acting: read the whole screen and say what it is, once per screen state.
+     *
+     * The understanding is cached on the node and reused for that state. A changed state is a new node, so it
+     * gets its own understanding. Returns false when the screen changed while Mira was reading it, so the loop
+     * looks again rather than planning from a stale reading.
+     */
+    private boolean understand(AppMap.Node node) throws Exception {
+        List<El> all = buildChecklist(node);
+        if (llm == null) {
+            node.understood = true;
+            return true;
+        }
+        Snapshot now = ui.read();
+        if (!now.fingerprint().equals(node.fingerprint)) return false;
+        Understand.Result r;
+        try {
+            r = Understand.run(llm, node.title, all);
+        } catch (Exception e) {
+            String why = e.getMessage() == null ? e.toString() : e.getMessage();
+            Log.add("understand: the model could not describe this screen (" + why
+                    + "), so Mira reads it directly");
+            node.comprehension = Understand.fallback(now);
+            node.understood = true;
+            return true;
+        }
+        if (r.screen.length() > 0 && node.title.length() == 0) node.title = r.screen;
+        node.purpose = r.purpose;
+        node.comprehension = r.words();
+        node.odd.clear();
+        node.odd.addAll(r.odd);
+        if (!r.odd.isEmpty()) {
+            Log.add("observation: \"" + node.name() + "\" - " + r.odd.size()
+                    + (r.odd.size() == 1 ? " thing looks wrong" : " things look wrong") + ": "
+                    + r.odd.get(0));
+        }
+        for (AppMap.Action a : node.actions.values()) {
+            String appears = r.appears.get(a.index);
+            if (appears != null && a.guess.length() == 0) a.guess = appears;
+        }
+        node.understood = true;
+        Log.add("understood \"" + node.name() + "\": " + (node.purpose.length() == 0 ? "(no purpose given)"
+                : node.purpose));
+        say("Understood " + node.name() + " \u00b7 " + phase());
+        return true;
+    }
+
+    /**
+     * A legal screen: its own title says so, or most of the words on it are legal words. A link that happens to
+     * say "Terms of Service" on an ordinary screen does not make that screen legal.
+     */
+    static boolean isLegal(Snapshot s) {
+        if (s == null) return false;
+        if (LEGAL.matcher(s.title()).find()) return true;
+        int hits = 0, total = 0;
+        for (El e : s.els) {
+            if (!e.visible || e.clickable || e.editable) continue;
+            String l = e.label();
+            if (l.length() < 3 || El.dynamic(l)) continue;
+            total++;
+            if (LEGAL.matcher(l).find()) hits++;
+        }
+        if (total >= 2 && hits * 3 >= total * 2) return true;
+        // a document shown as one picture: nothing to name and nothing to act on
+        if (!s.actionable().isEmpty() || s.els.isEmpty()) return false;
+        for (El e : s.els) {
+            if (!e.visible) continue;
+            String role = e.role();
+            if ("icon".equals(role) || "loading".equals(role)) continue;
+            if (e.label().length() > 0) return false;
+        }
+        return true;
+    }
+
+    private int untriedCount(AppMap.Node node) {
+        return map.untried(node).size();
+    }
+
+    /** One transition: record the screen before, act, record what the screen became, judge the edge. */
+    private void transition(AppMap.Node node, AppMap.Action action, Snapshot before) throws Exception {
+        if (action.gen > 0 && genNow > 0 && action.gen != genNow) {
+            // The control was read before the screen changed. Pressing it would be pressing whatever is at that
+            // index now, which is how a tester taps the wrong thing and then blames the app.
+            Log.add("act: the screen changed since \"" + action.label + "\" was read, so Mira reads it again "
+                    + "instead of using a stale element");
+            say("The screen moved, reading it again");
+            return;
+        }
+        El el = null;
+        for (El e : before.actionable()) if (e.index == action.index) el = e;
+        String refusal = refusal(action, el);
+        AppMap.Edge edge = map.record(node.fingerprint, action, transitions + 1);
+        action.oneWay = action.oneWay || ONE_WAY.matcher(action.label == null ? "" : action.label).find();
+        transitions++;
+        if (refusal != null) {
+            edge.outcome = "tap".equals(action.kind) || "type".equals(action.kind) ? "wall" : "blocked";
+            edge.why = refusal;
+            edge.to = node.fingerprint;
+            story.add(edge);
+            blockedTries++;
+            Log.add("safety: left \"" + action.label + "\" alone - " + refusal);
+            say("Left it alone: " + action.label);
+            if (blockedTries >= 4) {
+                // Four refusals on one screen is not a reason to interrupt him if there is somewhere else to
+                // go: look for another screen first, and only ask when the map really has nothing left.
+                blockedTries = 0;
+                if (!walkBackForMore()) {
+                    pauseForHelp(wallMessage(node));
+                }
+            }
+            return;
+        }
+        if ("tap".equals(action.kind) && el != null) {
+            // The screen can re-render between the read and the tap. Tapping a stale index is how Mira ends up
+            // pressing something it never chose, so the element is checked once more before it is used.
+            El still = null;
+            for (El e : ui.read().actionable()) if (e.index == el.index) still = e;
+            if (still == null || !still.label().equals(el.label())) {
+                Log.add("act: \"" + el.label() + "\" is not where it was when Mira read the screen; reading "
+                        + "again instead of tapping");
+                return;
+            }
+        }
+        long since = System.currentTimeMillis() - lastActionAt;
+        if (lastActionAt > 0 && since < minActionGapMs) {
+            sleep(minActionGapMs - since);
+        }
+        say(action.words());
+        Snapshot after;
+        if ("type".equals(action.kind) && el != null) {
+            after = typeInto(node, el, before, action.text);
+        } else {
+            if ("tap".equals(action.kind) && el != null) ui.tap(el.index);
+            else if ("tapAt".equals(action.kind)) ui.tapAt(action.x, action.y);
+            else if ("scroll".equals(action.kind)) ui.scroll();
+            else if ("totop".equals(action.kind)) ui.toTop();
+            else if ("sideways".equals(action.kind)) ui.scrollSideways();
+            lastActionAt = System.currentTimeMillis();
+            after = settle(before);
+        }
+        String afterPkg = after.pkg == null ? "" : after.pkg;
+        if (afterPkg.length() > 0 && !afterPkg.equals(targetPkg)) {
+            edge.outcome = "left_app";
+            edge.to = after.fingerprint();
+            edge.why = "the screen now belongs to " + afterPkg;
+            Log.add("changed: \"" + node.name()
+                    + "\" -> left the app for " + afterPkg);
+        } else if (after.fingerprint().equals(before.fingerprint())) {
+            // A tap that did nothing is information, not a cue to press the next thing. Look once more, and
+            // only then record it as an observation.
+            Log.add("changed: \"" + node.name() + "\" is "
+                    + "unchanged after tapping \"" + action.label + "\"");
+            sleep(Math.max(quietMs, minActionGapMs));
+            Snapshot again = readDrawn("the screen after \"" + action.label + "\"");
+            if (!again.fingerprint().equals(before.fingerprint())) {
+                after = again;
+                edge.outcome = "moved";
+                edge.to = again.fingerprint();
+                AppMap.Node dest = map.observe(again);
+                Log.add("changed: it moved after all, to \"" + dest.name() + "\"");
+                // No early return here: a screen that changed late is still a change, and a scripted run has to
+                // be told about it. Returning here left the step unfinished, so it was re-run against the new
+                // screen and failed there - a step that had already worked.
+            } else {
+                edge.outcome = "same";
+                edge.why = "the screen stayed exactly as it was";
+                Log.add("act: tapping \"" + action.label + "\" had no effect on \"" + node.name() + "\"");
+                if (Unlock.isForward(action.label) || SUBMIT.matcher(action.label).find()) {
+                    node.deadSubmit = action.label;
+                    Log.add("finding: \"" + action.label + "\" on \"" + node.name()
+                            + "\" did nothing when it was tapped");
+                }
+            }
+        } else {
+            edge.outcome = "moved";
+            edge.to = after.fingerprint();
+            AppMap.Node dest = map.observe(after);
+            Log.add("changed: \"" + node.name()
+                    + "\" -> \"" + dest.name() + "\"");
+            String why = Judge.missed(action.label, action.guess, dest.title, dest.screen, after.texts());
+            if (why != null) {
+                edge.misleading = true;
+                edge.expectation = why;
+                Log.add("map: \"" + action.label + "\" went somewhere else than it looked: " + why);
+            }
+        }
+        story.add(edge);
+        strategy.observed(map, edge);
+        if (strategy.done() && !(strategy instanceof ScriptedStrategy)) {
+            // nothing: the loop checks done() at the top
+        }
+        // Leaving the app is recorded on the edge, but the run does not end here: the loop brings the app
+        // back and carries on with the same map, and only gives up if it cannot.
+        say(phase());
+    }
+
+    /**
+     * What to tell the person when the run keeps meeting things Mira will not touch. It names them, because a
+     * pause whose list is empty tells them nothing; when there is nothing to name it says where it is stuck
+     * instead of printing empty brackets.
+     */
+    /** The way past this screen that does not commit to anything, if it offers one. */
+    AppMap.Action escapeHatch(AppMap.Node node) {
+        for (AppMap.Action a : node.actions.values()) {
+            if (a.oneWay || !"tap".equals(a.kind)) continue;
+            String label = a.label == null ? "" : a.label.trim();
+            if (label.length() == 0) continue;
+            if (!ESCAPE.matcher(label).find()) continue;
+            if (WALL.matcher(label).find()) continue;
+            return a;
+        }
+        return null;
+    }
+
+    /** True when at least one control was actually used, as opposed to every attempt being refused. */
+    boolean anyActionTaken() {
+        for (AppMap.Edge e : map.edges()) {
+            if ("moved".equals(e.outcome) || "same".equals(e.outcome) || "left_app".equals(e.outcome)) return true;
+        }
+        return false;
+    }
+
+    public String wallMessage(AppMap.Node node) {
+        java.util.LinkedHashSet<String> names = new java.util.LinkedHashSet<String>();
+        for (AppMap.Edge e : map.edges()) {
+            if (!"wall".equals(e.outcome) && !"blocked".equals(e.outcome)) continue;
+            String label = e.action.label == null ? "" : e.action.label.trim();
+            if (label.length() > 0) names.add("\"" + label + "\"");
+        }
+        StringBuilder who = new StringBuilder();
+        int n = 0;
+        for (String s : names) {
+            if (n++ > 0) who.append(", ");
+            if (n > 4) {
+                who.append("and ").append(names.size() - 3).append(" more");
+                break;
+            }
+            who.append(s);
+        }
+        String place = node == null ? "this screen" : "\"" + node.name() + "\"";
+        if (who.length() == 0) {
+            return "I cannot get past " + place + " without doing something Mira will not do (an account, a "
+                    + "payment, a code, or sending something to someone). Take me to a screen you want tested "
+                    + "and press Continue.";
+        }
+        return "On " + place + " I will not touch " + who + ". Take me to a screen you want tested and press "
+                + "Continue.";
+    }
+
+    /** Why this action must not happen, or null when it is fine. */
+    String refusal(AppMap.Action action, El el) {
+        String label = action.label == null ? "" : action.label;
+        if ("tap".equals(action.kind) && label.length() > 0 && WALL.matcher(label).find()) {
+            return "tapping \"" + label + "\" would commit to something: money, an account, or sending "
+                    + "something to someone";
+        }
+        if ("type".equals(action.kind)) {
+            String hint = (label + " " + (el == null ? "" : el.hint)).trim();
+            if (IDENTITY_FIELD.matcher(hint).find()) {
+                return "the field \"" + label + "\" asks for a person's own details, and Mira never types those "
+                        + "into an app";
+            }
+        }
+        return null;
+    }
+
+    /**
+     * Wait for the screen to stop moving, then read it. A screen that is still animating reads as a half-built
+     * one, and acting on that is how a run looks like it is racing through controls without watching results.
+     */
+
+    /**
+     * An age or demographic gate is never answered with a minor's band.
+     *
+     * The Wysa run picked "13-17 years old" while testing as him: a false statement about a real person on a
+     * mental health app. So an adult band is chosen deliberately and said out loud, and an app that offers only
+     * minors' bands stops the run with a finding instead of being answered as a child.
+     */
+    private String ageStep(AppMap.Node node, Snapshot now) throws Exception {
+        if (node.ageChecked) return "";
+        if (!AgeGate.isAgeScreen(now)) return "";
+        List<AgeGate.Band> bands = AgeGate.bands(now);
+        node.ageChecked = true;
+        if (bands.isEmpty()) return "";
+        AgeGate.Band adult = AgeGate.adult(bands);
+        StringBuilder offered = new StringBuilder();
+        for (AgeGate.Band b : bands) {
+            if (offered.length() > 0) offered.append(", ");
+            offered.append('"').append(b.words()).append('"');
+        }
+        if (adult == null) {
+            node.ageFinding = "offers only " + offered + ", so the run stopped there rather than answer as a "
+                    + "minor";
+            Log.add("gate: \"" + node.name() + "\" asks for an age band and offers only " + offered
+                    + "; Mira will not answer as a minor, so the run stops here");
+            end("age_gate", "The app asks for an age band and offers only " + offered + ". Answering one would "
+                    + "mean saying you are a child on your own account, so Mira stopped rather than pretend. "
+                    + map.line() + ".");
+            return "stop";
+        }
+        Log.add("gate: \"" + node.name() + "\" asks for an age band; choosing \"" + adult.words()
+                + "\" (an adult band) out of " + offered);
+        transition(node, actionAt(node, adult.control.index, "tap", "choosing an adult age band"), now);
+        AppMap.Edge taken = map.edges().isEmpty() ? null : map.edges().get(map.edges().size() - 1);
+        if (taken != null && "same".equals(taken.outcome) && !node.ageRetried) {
+            // Some apps put a decorative circle beside the row, and the circle is the thing that takes the tap.
+            // If the band's control did nothing, the other control on that row gets one try before the band is
+            // written off as untappable.
+            node.ageRetried = true;
+            for (El e : now.actionable()) {
+                if (e.index == adult.control.index) continue;
+                if (!adult.words().equals(Labels.nearbyText(now, e))) continue;
+                Log.add("gate: \"" + adult.words() + "\" did not take from that control; trying the one on "
+                        + "the same row");
+                transition(node, actionAt(node, e.index, "tap", "choosing an adult age band"), now);
+                break;
+            }
+        }
+        // Only claim the choice when the band actually took the tap. A band that does nothing is a finding
+        // about the screen, and saying "it selected 18-64" over a tap that changed nothing would be a lie.
+        AppMap.Edge landed = map.edges().isEmpty() ? null : map.edges().get(map.edges().size() - 1);
+        if (landed != null && "moved".equals(landed.outcome)) {
+            node.ageChosen = adult.words();
+        } else {
+            node.ageChosen = "";
+            node.ageFinding = "its age bands did not take a tap, so no band was chosen";
+            Log.add("gate: the \"" + adult.words() + "\" band did not take a tap, so nothing was chosen on "
+                    + "\"" + node.name() + "\"");
+        }
+        // The other bands are not coverage. Trying a second age band is answering the same question with a
+        // different lie, so they are written off here and the report shows them as left alone.
+        for (AgeGate.Band b : bands) {
+            if (b == adult) continue;
+            AppMap.Action other = actionAt(node, b.control.index, "tap", "");
+            AppMap.Edge spent = map.record(node.fingerprint, other, transitions);
+            spent.outcome = "blocked";
+            spent.to = node.fingerprint;
+            spent.why = node.ageChosen.length() > 0
+                    ? "another age band: Mira already chose \"" + node.ageChosen
+                            + "\" and will not answer the same question differently"
+                    : "another age band: an age band was already tried on this screen";
+        }
+        return "act";
+    }
+
+    /**
+     * A name field is a label the app shows back, not a fact about him.
+     *
+     * "What do I call you?" used to stop the run, which was wrong: a nickname is not information about the
+     * person, so a short placeholder goes in and the run carries on. Email, phone, a password, a code, an
+     * address, a card or a date of birth are still walls, and if the app wants one of those next, the pause
+     * names it.
+     */
+    private String nameStep(AppMap.Node node, Snapshot now) throws Exception {
+        if (node.nameTyped) return "";
+        List<El> fields = now.fields();
+        if (fields.size() != 1) return "";                 // a form with several fields is not an entry screen
+        El field = fields.get(0);
+        String words = (field.label() + " " + field.hint + " " + field.id).trim();
+        if (words.length() == 0) return "";
+        if (IDENTITY_FIELD.matcher(words).find()) return "";
+        if (!LABEL_FIELD.matcher(words).find()) return "";
+        boolean forward = false;
+        for (El e : now.els) {
+            if (!e.visible || e.editable || !e.enabled) continue;
+            // Any button will do: apps call it "Submit nickname", "Let's chat" or "Continue", and the point is
+            // only that this is an entry screen with one field and a way on.
+            if (e.clickable && e.label().length() > 0) forward = true;
+        }
+        if (!forward) return "";
+        node.nameTyped = true;
+        node.nameAsked = true;
+        node.nameUsed = PROBE;
+        Log.add("name: \"" + node.name() + "\" asks for a name before it will let you in; typing \"" + PROBE
+                + "\" as a display name (a label, not your name)");
+        transition(node, actionAt(node, field.index, "type", "typing a placeholder display name"), now);
+        return "act";
+    }
+
+    /** The obvious way forward is disabled: say what unlocks it, and do it when it is a box or a choice. */
+    private String unlockStep(AppMap.Node node, Snapshot now) throws Exception {
+        Unlock.Need need = Unlock.find(now);
+        if (need == null) return "";
+        if (node.unlockNote.length() == 0) {
+            node.unlockNote = need.words();
+            Log.add("unlock: " + need.words());
+            if (node.comprehension.length() > 0) {
+                node.comprehension = node.comprehension + "\nnote: " + need.words();
+            }
+        }
+        if (need.fix != null && !node.unlockTried) {
+            node.unlockTried = true;
+            node.unlockDone = need.fixName;
+            El target = Labels.rowTarget(now, need.fix);
+            int index = target == null ? need.fix.index : target.index;
+            Log.add("unlock: ticking \"" + shortOf(need.fixName, 70) + "\" so \"" + need.forward
+                    + "\" becomes usable" + (need.consent ? " (a terms box: recorded in the report)" : ""));
+            transition(node, actionAt(node, index, "tap", "ticking a box to enable \"" + need.forward + "\""),
+                    now);
+            return "act";
+        }
+        if (need.needsPerson && map.untriedSafe(node).isEmpty()) {
+            pauseForHelp("On \"" + node.name() + "\", " + need.words() + ", and that needs you. Fill it in and "
+                    + "press Continue, or take me to a screen you want tested.");
+            return "stop";
+        }
+        return "";
+    }
+
+    /** The action for a control on this screen, added to the map when the checklist cap left it out. */
+    private AppMap.Action actionAt(AppMap.Node node, int index, String kind, String guess) {
+        for (AppMap.Action a : node.actions.values()) if (a.index == index) return a;
+        AppMap.Action made = new AppMap.Action(kind, index, "", guess);
+        map.addAction(node, made, "");
+        return made;
+    }
+
+    private static String shortOf(String s, int max) {
+        if (s == null) return "";
+        String one = s.replace('\n', ' ').trim();
+        return one.length() <= max ? one : one.substring(0, max - 1).trim() + "\u2026";
+    }
+
+    private void say(String s) {
+        listener.status(s);
+    }
+
+    /** Walk back one screen, looking for something untried. False when there is nothing behind this screen. */
+    private boolean walkBackForMore() throws Exception {
+        return walkBackForMore(false);
+    }
+
+    /**
+     * Walk back looking for something untried. With mustBeElsewhere only a screen other than this one counts:
+     * walking back for something that exists only on the screen being left is how a run bounces between two
+     * screens until the budget is gone.
+     */
+    private boolean walkBackForMore(boolean mustBeElsewhere) throws Exception {
+        if (map.unfinished().isEmpty()) return false;
+        AppMap.Node node = map.node(here);
+        if (node == null) return false;
+        if (mustBeElsewhere) {
+            boolean elsewhere = false;
+            for (AppMap.Node n : map.unfinished()) {
+                if (!n.fingerprint.equals(node.fingerprint)) elsewhere = true;
+            }
+            if (!elsewhere) return false;
+        }
+        AppMap.Action back = new AppMap.Action("back", -1, "", "going back for something untried");
+        return walkBack(back);
+    }
+
+
+    private boolean walkBack(AppMap.Action action) throws Exception {
+        AppMap.Node node = map.node(here);
+        if (node == null) return false;
+        Log.add("map: going back from \"" + node.name() + "\" to look for something untried (" + map.line()
+                + ")");
+        AppMap.Edge edge = map.record(node.fingerprint, action, transitions + 1);
+        transitions++;
+        Snapshot before = ui.read();
+        AppMap.Action own = inAppBack(node, before);
+        if (own != null) {
+            // An app that has its own up arrow or close control is asking to be used: the system back button
+            // is what drops a person (and a test) out to the home screen.
+            Log.add("back: using the app's own \"" + own.label + "\" instead of the system back button");
+            ui.tap(own.index);
+            lastActionAt = System.currentTimeMillis();
+        } else if (node.backExits > 0) {
+            // The system back button already left the app from this screen once. A second time spends another
+            // relaunch and lands the map somewhere else again, so this screen is done and the map moves on.
+            edge.outcome = "blocked";
+            edge.why = "the system back button leaves the app from this screen";
+            edge.to = node.fingerprint;
+            story.add(edge);
+            Log.add("back: \"" + node.name() + "\" has no way back of its own, and the system back button "
+                    + "left the app from here once already, so this screen is done");
+            writeOff(node, "the system back button leaves the app");
+            return false;
+        } else {
+            ui.back();
+            lastActionAt = System.currentTimeMillis();
+        }
+        Snapshot after = settle(before);
+        if (own == null && !targetPkg.equals(after.pkg) && after.pkg.length() > 0) {
+            node.backExits++;
+            edge.outcome = "left_app";
+            edge.to = after.fingerprint();
+            edge.why = "the system back button left the app";
+            story.add(edge);
+            Log.add("back: left the app, relaunching");
+            relaunchAndConfirm(node);
+            return true;
+        }
+        if (after.fingerprint().equals(before.fingerprint())) {
+            edge.outcome = "same";
+            edge.why = "back did not leave this screen";
+            edge.to = node.fingerprint;
+            story.add(edge);
+            // Nothing behind this screen: write off what is left here so the map moves on.
+            writeOff(node, "no way back from this screen");
+            return false;
+        }
+        edge.outcome = "moved";
+        edge.to = after.fingerprint();
+        story.add(edge);
+        AppMap.Node dest = map.observe(after);
+        here = dest.fingerprint;
+        return true;
+    }
+
+    /** The actions left on this screen will never be tried: record that, so the map moves on. */
+    private void writeOff(AppMap.Node node, String why) {
+        for (AppMap.Action a : map.untried(node)) {
+            AppMap.Edge spent = map.record(node.fingerprint, a, transitions);
+            spent.outcome = "blocked";
+            spent.why = why;
+            spent.to = node.fingerprint;
+        }
+    }
+
+    /** The app's own way back on this screen: an up arrow or a close control, never the system button. */
+    public AppMap.Action inAppBack(AppMap.Node node, Snapshot now) {
+        AppMap.Action best = null;
+        int bestScore = 0;
+        for (AppMap.Action a : node.actions.values()) {
+            if (!"tap".equals(a.kind)) continue;
+            String l = a.label == null ? "" : a.label.trim();
+            if (l.length() == 0 || l.length() > 24) continue;
+            if (WALL.matcher(l).find()) continue;
+            int score;
+            if (UP_WORDS.matcher(l).find()) score = 4;
+            else if (CLOSE_WORDS.matcher(l).find()) score = 2;
+            else continue;
+            for (El e : now.els) {
+                if (e.index != a.index) continue;
+                if (e.t < now.height / 4) score++;             // an up arrow lives at the top
+                if (e.l < now.width / 3) score++;              // and at the left
+            }
+            if (score > bestScore) {
+                bestScore = score;
+                best = a;
+            }
+        }
+        return best;
+    }
+
+    /**
+     * Bring the app back and say where it landed. A relaunch does not always come back to the screen the run
+     * left, and silently treating a different screen as the same one is how a map fills with screens that were
+     * never really tested.
+     */
+    private void relaunchAndConfirm(AppMap.Node left) throws Exception {
+        if (!ui.launch(targetPkg)) {
+            Log.add("relaunch: could not bring \"" + shortName() + "\" back");
+            return;
+        }
+        sleep(launchSettleMs);
+        Snapshot now = ui.read();
+        if (now.els.isEmpty()) {
+            Log.add("relaunch: brought \"" + shortName() + "\" back but it shows nothing yet");
+            return;
+        }
+        AppMap.Node landed = map.observe(now);
+        here = landed.fingerprint;
+        if (left != null && landed.fingerprint.equals(left.fingerprint)) {
+            Log.add("relaunched: back on \"" + landed.name() + "\"");
+        } else {
+            landed.uncertain = true;
+            Log.add("relaunched: came back to \"" + landed.name() + "\", not \""
+                    + (left == null ? "where it was" : left.name()) + "\", so the map position is uncertain");
+        }
+    }
+
+    /**
+     * Type into a field the way a person does: put the caret in it, type, check the field kept the text, put
+     * the keyboard away, and only then let the next action happen. The nickname screen took the text twice and
+     * still did nothing, because the keyboard was over the button and the field had not committed.
+     */
+    private Snapshot typeInto(AppMap.Node node, El el, Snapshot before, String wanted) throws Exception {
+        String text = wanted == null || wanted.length() == 0 ? PROBE : wanted;
+        ui.tap(el.index);
+        sleep(120);
+        ui.type(el.index, text);
+        lastActionAt = System.currentTimeMillis();
+        Snapshot after = settle(before);
+        if (!holdsText(after, text)) {
+            Log.add("type: the field did not keep \"" + text + "\" after typing; trying once more");
+            ui.tap(el.index);
+            sleep(120);
+            ui.type(el.index, text);
+            lastActionAt = System.currentTimeMillis();
+            after = settle(before);
+            if (!holdsText(after, text)) {
+                node.typeFailed = el.label().length() > 0 ? el.label() : "a field";
+                Log.add("type: \"" + node.name() + "\" will not keep typed text in that field, which is a "
+                        + "finding about the screen");
+            }
+        }
+        if (ui.hideKeyboard()) {
+            Log.add("type: put the keyboard away before the next action");
+            after = settle(after);
+        }
+        return after;
+    }
+
+    /** True when a field on this screen now holds the text that was typed into it. */
+    private static boolean holdsText(Snapshot s, String probe) {
+        String p = probe.toLowerCase(Locale.US);
+        for (El e : s.els) {
+            if (!e.visible || !e.editable) continue;
+            if (e.text.toLowerCase(Locale.US).contains(p)) return true;
+            if (e.desc.toLowerCase(Locale.US).contains(p)) return true;
+        }
+        return false;
+    }
+
+    /**
+     * The map is out of places to go. If something is still untried Mira asks the person to take it there;
+     * a wall it left alone is not a reason to interrupt, it is a finding for the report. A run that tested
+     * nothing says so rather than reporting coverage.
+     */
+    private void finishOrAsk() {
+        if (map.anyUntried() || map.anySafeUntried() || !map.unfinished().isEmpty()) {
+            pauseForHelp("I cannot get back to \"" + firstUnfinishedName() + "\" from here. Take me to the "
+                    + "screen you want tested and press Continue.");
+            return;
+        }
+        // A run that got nowhere because everything in its way was a wall is worth one question, because the
+        // person can get past it in a second. A run that did test things finishes with its report.
+        if (!anyActionTaken() && map.walls() > 0) {
+            pauseForHelp(wallMessage(map.node(here)));
+            return;
+        }
+        if (transitions == 0) {
+            end("nothing", "The run ended without testing anything: no control was tapped and no screen changed. "
+                    + map.line() + ".");
+            return;
+        }
+        end("covered", "Nothing untried is left anywhere Mira can reach. " + map.line() + ".");
+    }
+
+    private String firstUnfinishedName() {
+        for (AppMap.Node n : map.unfinished()) return n.name();
+        return "the rest of the app";
+    }
+
+    private void end(String kind, String why) {
+        if (endKind.length() > 0) return;
+        // A run that did nothing is not a finished run. "Done" here reads as a finding about the app when the
+        // app was never touched: an empty script started, one screen was read, and the report said the app did
+        // not look finished. The end of a run that carried out nothing is a refusal, and it says so.
+        // A scripted run that finished with failures is not a finished run: the count leads and the kind says
+        // so, in the report and in the bubble.
+        if ("done".equals(kind) && strategy instanceof ScriptedStrategy
+                && ((ScriptedStrategy) strategy).anyFailed()) {
+            kind = "script_failures";
+            why = scriptReason((ScriptedStrategy) strategy);
+        }
+        if ("done".equals(kind) && nothingToDo()) {
+            kind = "nothing_run";
+            why = strategy instanceof ScriptedStrategy
+                    ? "Nothing was run: the script had no steps in it, so no step was carried out and nothing "
+                            + "about the app was tested."
+                    : "Nothing was run: Mira did not take a single action on the app, so there is nothing to "
+                            + "report about it.";
+        }
+        endKind = kind;
+        endReason = why;
+        Log.add("end (" + kind + "): " + why);
+        say("Stopped \u00b7 " + why);
+    }
+
+    /**
+     * True when the run had nothing to carry out: an empty script, or an explore run that never moved.
+     *
+     * A step that failed is not this: the script had something in it and Mira tried it, and that ending is
+     * script_failed. This is only the case where the run started with nothing to do at all.
+     */
+    private boolean nothingToDo() {
+        if (strategy instanceof ScriptedStrategy) {
+            ScriptedStrategy s = (ScriptedStrategy) strategy;
+            return s.failedStep.length() == 0 && s.scriptEmpty();
+        }
+        return transitions == 0;
+    }
+
+    /** "9 of 13 steps passed", the line a scripted report leads with. */
+    public String scriptScore() {
+        if (!(strategy instanceof ScriptedStrategy)) return "";
+        ScriptedStrategy s = (ScriptedStrategy) strategy;
+        int total = s.actionTotal();
+        int passed = Math.max(0, s.actionDone());
+        return passed + " of " + total + (total == 1 ? " step passed" : " steps passed")
+                + (s.failedCount() > 0 ? ", " + s.failedCount() + " failed" : "")
+                + (s.notReached() > 0 ? ", " + s.notReached() + " not reached" : "");
+    }
+
+    /** The step the run could not get past, or 0 when every step was attempted. */
+    public int scriptBlockedStep() {
+        return strategy instanceof ScriptedStrategy ? ((ScriptedStrategy) strategy).blockedStep : 0;
+    }
+
+    public String scriptBlockedWords() {
+        return strategy instanceof ScriptedStrategy ? ((ScriptedStrategy) strategy).blockedWords : "";
+    }
+
+    /** Every step that failed, in order, for the report. */
+    public java.util.List<ScriptedStrategy.Failure> scriptFailures() {
+        return strategy instanceof ScriptedStrategy
+                ? ((ScriptedStrategy) strategy).failures : new java.util.ArrayList<ScriptedStrategy.Failure>();
+    }
+
+    private String scriptReason(ScriptedStrategy s) {
+        if (s.anyFailed()) {
+            ScriptedStrategy.Failure first = s.failures.get(0);
+            return "Finished with failures: " + scriptScore() + ". The first was step " + first.action
+                    + ", \"" + first.step + "\": " + first.reason + ".";
+        }
+        if (s.unreadable && s.failedStep.length() > 0) {
+            return "Mira could not read the screen in front of it: accessibility returned no elements on \""
+                    + s.failureScreen + "\", so step " + (s.stepIndex() + 1) + " was not judged. That is not "
+                    + "the step failing.";
+        }
+        if (s.failedStep.length() > 0) {
+            return "Mira could not carry out step " + (s.stepIndex() + 1) + " of the script: \"" + s.failedStep
+                    + "\". On the \"" + s.failureScreen + "\" screen it could see: " + s.failureSeen;
+        }
+        if (s.scriptEmpty()) {
+            return "Nothing was run: the script had no steps in it, so no step was carried out and nothing about "
+                    + "the app was tested.";
+        }
+        if ("yes".equals(s.completion)) return "The script finished and the app shows it ended: " + s.completionWhy;
+        return "The script finished, but the app does not look finished"
+                + (s.completionWhy.length() > 0 ? ": " + s.completionWhy : "");
+    }
+
+    public String scriptKind() {
+        if (!(strategy instanceof ScriptedStrategy)) return endKind;
+        ScriptedStrategy s = (ScriptedStrategy) strategy;
+        if (s.anyFailed()) return "script_failures";
+        if (s.scriptEmpty()) return "script_empty";
+        if ("yes".equals(s.completion)) return "script_done";
+        return "script_unclear";
+    }
+
+    /** Steps carried out, checks excluded: the number a person counts against their own sheet. */
+    public int scriptStepsDone() {
+        return strategy instanceof ScriptedStrategy ? ((ScriptedStrategy) strategy).actionDone() : -1;
+    }
+
+    /** Which line of the script the run is on, or -1 when this is not a scripted run. */
+    public int scriptLineNow() {
+        return strategy instanceof ScriptedStrategy ? ((ScriptedStrategy) strategy).lineNow() : -1;
+    }
+
+    /** Which lines were carried out, so the report marks each line instead of guessing from a count. */
+    public java.util.List<Boolean> scriptLinesDone() {
+        return strategy instanceof ScriptedStrategy ? ((ScriptedStrategy) strategy).linesDone() : null;
+    }
+
+    private String shortName() {
+        String p = targetPkg;
+        int dot = p.lastIndexOf('.');
+        return dot >= 0 && dot < p.length() - 1 ? p.substring(dot + 1) : p;
+    }
+
+    /**
+     * Read the screen, and keep reading while it shows nothing, until it draws or the window passes.
+     *
+     * A window that has not drawn yet and a window with nothing on it look identical for a moment, and that
+     * difference decides whether a step failed or a screen could not be read. Waiting is the only honest way
+     * to tell them apart. Stop and Pause break the wait: nobody should be held for ten seconds by a screen
+     * that is not coming.
+     */
+    /** How many things on this screen can be pressed. */
+    private static int clickables(Snapshot s) {
+        int n = 0;
+        if (s == null) return 0;
+        for (El e : s.els) if (e.clickable && e.visible && e.enabled) n++;
+        return n;
+    }
+
+    /**
+     * Wait for a screen that has drawn its words to draw its controls.
+     *
+     * The divergence screen that broke his runs shows its question and subtitle as text nodes and its two
+     * buttons a moment later. A step that names a button must not be judged against the half-drawn screen, so
+     * this polls until something can be pressed, or until the window passes.
+     */
+    private Snapshot waitForControls(Snapshot first) throws Exception {
+        long start = System.currentTimeMillis();
+        Snapshot s = first;
+        int n = 0;
+        while (clickables(s) == 0 && System.currentTimeMillis() - start < emptyWaitMs && !stopFlag && !pauseFlag) {
+            n++;
+            String where = s.screen == null || s.screen.length() == 0 ? "this screen" : "\"" + s.screen + "\"";
+            Log.add("draw: " + where + " has words but nothing to press yet, waiting (" + n + ")");
+            say("Waiting for the screen's controls (" + n + ")");
+            sleep(drawPollMs);
+            s = ui.read();
+        }
+        if (clickables(s) > 0 && n > 0) {
+            Log.add("draw: the controls arrived after " + (System.currentTimeMillis() - start) + " ms");
+        }
+        return s;
+    }
+
+    private Snapshot readDrawn(String where) throws Exception {
+        long start = System.currentTimeMillis();
+        Snapshot s = ui.read();
+        int n = 0;
+        while (s.els.isEmpty() && System.currentTimeMillis() - start < emptyWaitMs && !stopFlag && !pauseFlag) {
+            n++;
+            Log.add("draw: waiting for " + where + " to draw (" + n + ")");
+            say("Waiting for " + where + " to draw (" + n + ")");
+            sleep(drawPollMs);
+            s = ui.read();
+        }
+        long waited = System.currentTimeMillis() - start;
+        if (!s.els.isEmpty() && n > 0) {
+            Log.add("draw: " + where + " drew after " + waited + " ms (" + s.els.size() + " elements, "
+                    + (n + 1) + " reads)");
+        } else if (s.els.isEmpty() && n > 0) {
+            Log.add("draw: " + where + " showed nothing for " + waited + " ms over " + (n + 1)
+                    + " reads" + (stopFlag || pauseFlag ? ", and the wait was cut short" : ""));
+        }
+        return s;
+    }
+
+    private Snapshot settle(Snapshot before) throws Exception {
+        long start = System.currentTimeMillis();
+        long lastChange = start;
+        String seen = before.fingerprint();
+        Snapshot cur = before;
+        boolean emptySaid = false;
+        int emptyPolls = 0;
+        while (true) {
+            sleep(150);
+            cur = ui.read();
+            long now = System.currentTimeMillis();
+            String f = cur.fingerprint();
+            if (!f.equals(seen)) {
+                seen = f;
+                lastChange = now;
+            }
+            long still = now - lastChange;
+            // A window that has not drawn yet is quiet and empty at the same time, so waiting for quiet alone
+            // handed back a screen with nothing on it - and every step on that screen then failed as a missing
+            // control. An empty tree is not settled: keep looking until it has elements or the cap passes.
+            if (cur.els.isEmpty() && now - start < emptyWaitMs && !stopFlag && !pauseFlag) {
+                emptyPolls++;
+                if (!emptySaid) {
+                    Log.add("settle: the window has no elements yet, waiting for it to draw");
+                    emptySaid = true;
+                }
+                Log.add("draw: waiting for the new screen to draw (" + emptyPolls + ")");
+                continue;
+            }
+            if (now - start >= settleFloorMs && still >= quietMs) {
+                Log.add("settle: quiet after " + (now - start) + " ms");
+                return cur;
+            }
+            if (now - start >= settleCapMs) {
+                Log.add("settle: still changing after " + (settleCapMs / 1000) + " s, reading anyway");
+                return cur;
+            }
+        }
+    }
+
+    private static void sleep(long ms) {
+        try {
+            Thread.sleep(ms);
+        } catch (InterruptedException ignored) {
+        }
+    }
+}

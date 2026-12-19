@@ -1,0 +1,21 @@
+# Build outputs
+build/
+*.apk
+*.idsig
+*.aab
+*.zip
+
+# The on-device text reader is fetched, not committed: run ./tools/fetch-ocr.sh
+libs/*.jar
+libs/aar/
+libs/jni/
+libs/cache/
+
+# Local test logs
+tests-v*.txt
+
+# Editors and OS
+.idea/
+.gradle/
+*.iml
+.DS_Store
