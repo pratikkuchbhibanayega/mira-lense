@@ -202,7 +202,7 @@ public final class ScriptedStrategy implements Strategy {
             // failing and not the app missing a control: it is a screen that could not be read.
             unreadable = true;
             fail(now, "the screen could not be read: accessibility returned no elements, so this step was not "
-                    + "judged");
+                    + "judged", false);
             return null;
         }
         if (blockedStep > 0 && blockedFingerprint.length() > 0 && now != null
@@ -336,7 +336,7 @@ public final class ScriptedStrategy implements Strategy {
                         + "the one that can be pressed, \"" + best.label() + "\" at " + best.l + "," + best.t);
             }
             if (Gate.destructive(best.label())) {
-                fail(now, Gate.why(best.label()));
+                fail(now, Gate.why(best.label()), false);
                 return null;
             }
             return tap(best, now);
@@ -369,7 +369,7 @@ public final class ScriptedStrategy implements Strategy {
         AppMap.Action byShape = matchShape(now, s);
         if (byShape != null) {
             if (Gate.destructive(byShape.label)) {
-                fail(now, Gate.why(byShape.label));
+                fail(now, Gate.why(byShape.label), false);
                 return null;
             }
             return byShape;
@@ -385,7 +385,7 @@ public final class ScriptedStrategy implements Strategy {
             // that is how a clipped button got tapped on the second attempt.
             if (onScreen(now, a.label)) continue;
             if (Gate.destructive(a.label)) {
-                fail(now, Gate.why(a.label));
+                fail(now, Gate.why(a.label), false);     // a refusal is not a judgment about the screen
                 return null;
             }
             AppMap.Action fromMap = new AppMap.Action("tap", a.index, a.label, "");
@@ -537,7 +537,41 @@ public final class ScriptedStrategy implements Strategy {
         return failures.size();
     }
 
+    /** The tester, giving the strategy a way to hold before it calls a step failed. */
+    public interface Stiller {
+        /** Blocks until the screen has not changed for the failure window, then returns it. */
+        Snapshot waitStill(String what) throws Exception;
+    }
+
+    /** Set by the tester. Null in a harness that judges without a screen, and then nothing holds. */
+    public Stiller stiller;
+
+    /**
+     * Records a step as failed - but not before the screen has held still, which is his rule and his call: a
+     * false failure costs him the whole sheet, so a failure waits. A step that works never pays this.
+     *
+     * If the screen moves while the wait is running, nothing is recorded: the step is judged again against what
+     * is there now, because a screen that was still moving was never evidence that the step had failed.
+     */
     private void fail(Snapshot now, String why) {
+        fail(now, why, true);
+    }
+
+    private void fail(Snapshot now, String why, boolean hold) {
+        if (hold && stiller != null) {
+            Snapshot still;
+            try {
+                still = stiller.waitStill("step " + Steps.actionAt(script, step) + ": " + why);
+            } catch (Exception e) {
+                still = null;
+            }
+            if (still != null && now != null && !still.fingerprint().equals(now.fingerprint())) {
+                Log.add("hold: the screen moved while Mira waited, so step " + Steps.actionAt(script, step)
+                        + " is judged again on what is there now");
+                return;
+            }
+            if (still != null) now = still;
+        }
         String words = currentStep();
         int action = Steps.actionAt(script, step);
         String screen = now == null ? "" : now.title();

@@ -138,6 +138,22 @@ public final class Tester {
     public long scrollChangeWaitMs = 1500;
     /** The same window when Mira is exploring rather than following his steps: time is the budget there. */
     public long exploreChangeWaitMs = 5000;
+    /**
+     * How long the element set has to hold still before the screen counts as arrived.
+     *
+     * A partial render looks like a whole new screen, and in his app the real destination comes about a second
+     * after the first flicker. This is the wait that makes the difference between judging a step on the screen
+     * it reached and judging it on half of it.
+     */
+    public long stableMs = 1500;
+    /**
+     * How long the screen has to hold still before anything at all is called failed.
+     *
+     * His rule, and it is his call: a false failure costs him the whole sheet, so a failure waits. A step that
+     * works never pays this - only a failure does, and only after the screen has gone this long without moving.
+     * A change inside the window restarts the clock.
+     */
+    public long stillBeforeFailMs = 10000;
     public long stillMs = 400;
     public long launchSettleMs = 1200;
     public volatile boolean stopFlag = false;
@@ -166,6 +182,14 @@ public final class Tester {
         this.strategy = strategy;
         this.targetPkg = targetPkg == null ? "" : targetPkg;
         this.listener = listener;
+        if (strategy instanceof ScriptedStrategy) {
+            // The scripted strategy holds before it calls a step failed, and this is what it holds on.
+            ((ScriptedStrategy) strategy).stiller = new ScriptedStrategy.Stiller() {
+                public Snapshot waitStill(String what) throws Exception {
+                    return waitForFailureCheck(what);
+                }
+            };
+        }
     }
 
     /** The state of the run without the map counts, for a panel that shows the counts beside it. */
@@ -794,6 +818,22 @@ public final class Tester {
             lastActionAt = System.currentTimeMillis();
             after = settle(before);
         }
+        // A change is not a finished screen. His app draws its screens in a webview: the tap starts something,
+        // the element set moves a little on the same activity, and the destination arrives a second later. A
+        // partial render looks exactly like a whole new screen, and judging a step against it fails a step that
+        // worked. So before anything is judged, the screen has to stop changing.
+        if (!leftApp(after)) {
+            if (after.fingerprint().equals(before.fingerprint())) {
+                // Nothing has changed yet: a tap that did nothing is information, not a cue to press the next
+                // thing - but a screen that has gone quiet has not necessarily finished either, so wait for it.
+                long window = changeWindow(action);
+                Log.add("changed: \"" + node.name() + "\" is still unchanged after tapping \"" + action.label
+                        + "\"; waiting up to " + (window / 1000) + " s for the screen to change");
+                Snapshot again = waitForChange(before, window, action.label);
+                if (again != null) after = again;
+            }
+            if (!after.fingerprint().equals(before.fingerprint())) after = settleToStable(after, action);
+        }
         String afterPkg = after.pkg == null ? "" : after.pkg;
         if (afterPkg.length() > 0 && !afterPkg.equals(targetPkg)) {
             edge.outcome = "left_app";
@@ -802,33 +842,13 @@ public final class Tester {
             Log.add("changed: \"" + node.name()
                     + "\" -> left the app for " + afterPkg);
         } else if (after.fingerprint().equals(before.fingerprint())) {
-            // A tap that did nothing is information, not a cue to press the next thing - but a screen that has
-            // gone quiet has not necessarily finished. On a slow phone the tap lands, the window sits still
-            // while the work happens off screen, and only then does anything change. Judging a step against the
-            // screen it came from is how a step that worked gets reported as a failure, so Mira waits for the
-            // screen to actually change before anything is judged.
-            long window = changeWindow(action);
-            Log.add("changed: \"" + node.name() + "\" is still unchanged after tapping \"" + action.label
-                    + "\"; waiting up to " + (window / 1000) + " s for the screen to change");
-            Snapshot again = waitForChange(before, window, action.label);
-            if (again != null) {
-                after = again;
-                edge.outcome = "moved";
-                edge.to = again.fingerprint();
-                AppMap.Node dest = map.observe(again);
-                Log.add("changed: it moved after all, to \"" + dest.name() + "\"" + howItChanged(before, again));
-                // No early return here: a screen that changed late is still a change, and a scripted run has to
-                // be told about it. Returning here left the step unfinished, so it was re-run against the new
-                // screen and failed there - a step that had already worked.
-            } else {
-                edge.outcome = "same";
-                edge.why = "the screen stayed exactly as it was";
-                Log.add("act: tapping \"" + action.label + "\" had no effect on \"" + node.name() + "\"");
-                if (Unlock.isForward(action.label) || SUBMIT.matcher(action.label).find()) {
-                    node.deadSubmit = action.label;
-                    Log.add("finding: \"" + action.label + "\" on \"" + node.name()
-                            + "\" did nothing when it was tapped");
-                }
+            edge.outcome = "same";
+            edge.why = "the screen stayed exactly as it was";
+            Log.add("act: tapping \"" + action.label + "\" had no effect on \"" + node.name() + "\"");
+            if (Unlock.isForward(action.label) || SUBMIT.matcher(action.label).find()) {
+                node.deadSubmit = action.label;
+                Log.add("finding: \"" + action.label + "\" on \"" + node.name()
+                        + "\" did nothing when it was tapped");
             }
         } else {
             edge.outcome = "moved";
@@ -1488,6 +1508,91 @@ public final class Tester {
         } else if (s.els.isEmpty() && n > 0) {
             Log.add("draw: " + where + " showed nothing for " + waited + " ms over " + (n + 1)
                     + " reads" + (stopFlag || pauseFlag ? ", and the wait was cut short" : ""));
+        }
+        return s;
+    }
+
+    /** True when the screen in front of Mira belongs to another app now. */
+    private boolean leftApp(Snapshot s) {
+        String pkg = s == null || s.pkg == null ? "" : s.pkg;
+        return pkg.length() > 0 && !pkg.equals(targetPkg);
+    }
+
+    /**
+     * The screen once it has stopped changing, which is the only state worth judging.
+     *
+     * A webview app moves its elements about while it renders: the tap starts something, a few elements come
+     * and go on the same activity, and the destination arrives a second later. Taking the first change as the
+     * new screen is how a step gets judged against half a screen. So the element set has to hold still for a
+     * full window before it counts, and every further move - including the activity changing underneath -
+     * restarts that window.
+     */
+    /** A window in words: "10 s" reads better than "10000 ms" in a log a person has to scan. */
+    static String windowWords(long ms) {
+        return ms >= 1000 && ms % 1000 == 0 ? (ms / 1000) + " s" : ms + " ms";
+    }
+
+    private Snapshot settleToStable(Snapshot first, AppMap.Action action) throws Exception {
+        return waitStill(first, stableMs, action.label, false);
+    }
+
+    /** The screen as it is now, once the strategy has asked to hold before calling a step failed. */
+    public Snapshot waitForFailureCheck(String what) throws Exception {
+        return waitStill(null, stillBeforeFailMs, what, true);
+    }
+
+    /**
+     * The screen once it has not changed for {@code windowMs}, which is the one wait both rules use: the short
+     * one before a step is judged, and the long one before anything is called failed.
+     *
+     * The clock restarts every time the screen moves, including when the activity changes underneath - that is
+     * the destination arriving late, which is exactly what his app does. A webview flickers its elements while
+     * it renders, so neither the activity name nor the first change is a signal; only holding still is.
+     */
+    private Snapshot waitStill(Snapshot first, long windowMs, String what, boolean failureGate) throws Exception {
+        long start = System.currentTimeMillis();
+        Snapshot s = first == null ? ui.read() : first;
+        Snapshot prev = s;
+        String key = s.fingerprint();
+        long lastMoveAt = start;
+        int n = 0;
+        String who = what == null || what.length() == 0 ? "the action" : "\"" + what + "\"";
+        if (failureGate) {
+            Log.add("hold: nothing is called failed until the screen has held still for "
+                    + windowWords(windowMs) + " (" + who + ")");
+        }
+        while (System.currentTimeMillis() - lastMoveAt < windowMs && !stopFlag && !pauseFlag) {
+            n++;
+            sleep(drawPollMs);
+            Snapshot cur = ui.read();
+            if (leftApp(cur)) {
+                Log.add("change: the screen left the app " + (System.currentTimeMillis() - start) + " ms after "
+                        + who);
+                return cur;
+            }
+            String f = cur.fingerprint();
+            if (f.equals(key)) continue;
+            Log.add("change: the screen moved again " + (System.currentTimeMillis() - start) + " ms after " + who
+                    + howItChanged(prev, cur)
+                    + (failureGate ? ", so the " + windowWords(windowMs) + " clock restarts" : ""));
+            prev = cur;
+            s = cur;
+            key = f;
+            lastMoveAt = System.currentTimeMillis();
+        }
+        long quiet = System.currentTimeMillis() - lastMoveAt;
+        String where = s.screen == null || s.screen.length() == 0 ? "this screen" : s.screen;
+        if (quiet >= windowMs) {
+            if (failureGate) {
+                Log.add("hold: no change for " + windowWords(windowMs) + " on \"" + where
+                        + "\", so this is judged now");
+            } else {
+                Log.add("settled: \"" + where + "\" after " + quiet + " ms of no change (" + s.els.size()
+                        + " elements, " + (n + 1) + " reads), checking expectations now");
+            }
+        } else {
+            Log.add("settle: \"" + where + "\" is still changing after "
+                    + (System.currentTimeMillis() - start) + " ms, so Mira reads it as it is");
         }
         return s;
     }

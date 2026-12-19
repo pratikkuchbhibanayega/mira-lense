@@ -89,12 +89,26 @@ public final class AuditTests {
         /** A tap whose only effect is new content on the same activity, as an app drawn by a webview does. */
         final Map<String, List<El>> swapOnTap = new LinkedHashMap<String, List<El>>();
         int swapAfterReads = 3;
+        /** When set, the new content arrives after this many milliseconds instead of after so many reads. */
+        int swapAfterMs = 0;
+        long swapArmedAt = 0;
         List<El> pendingSwap = null;
         String swapScreen = null;
         int swapReads = 0;
 
         FakeApp swaps(String from, String label, El... els) {
             swapOnTap.put(from + "|" + label, new ArrayList<El>(Arrays.asList(els)));
+            return this;
+        }
+
+        /** A screen that redraws itself after this many milliseconds, as a slow render does. */
+        final Map<String, List<El>> selfChange = new LinkedHashMap<String, List<El>>();
+        final Map<String, Integer> selfChangeMs = new LinkedHashMap<String, Integer>();
+        final Map<String, Long> selfChangeAt = new LinkedHashMap<String, Long>();
+
+        FakeApp changesAfter(String screen, int ms, El... els) {
+            selfChange.put(screen, new ArrayList<El>(Arrays.asList(els)));
+            selfChangeMs.put(screen, ms);
             return this;
         }
 
@@ -144,7 +158,19 @@ public final class AuditTests {
         public Snapshot read() {
             reads++;
             generation++;
-            if (pendingSwap != null && ++swapReads >= swapAfterReads) {
+            if (selfChange.containsKey(current)) {
+                Long at = selfChangeAt.get(current);
+                if (at == null) selfChangeAt.put(current, System.currentTimeMillis());
+                else if (System.currentTimeMillis() - at >= selfChangeMs.get(current)) {
+                    screens.put(current, selfChange.remove(current));
+                }
+            }
+            if (pendingSwap != null && swapAfterMs > 0 && System.currentTimeMillis() - swapArmedAt >= swapAfterMs) {
+                screens.put(swapScreen, pendingSwap);
+                pendingSwap = null;
+                swapScreen = null;
+                swapReads = 0;
+            } else if (pendingSwap != null && swapAfterMs <= 0 && ++swapReads >= swapAfterReads) {
                 screens.put(swapScreen, pendingSwap);
                 pendingSwap = null;
                 swapScreen = null;
@@ -205,6 +231,7 @@ public final class AuditTests {
                     pendingSwap = swap;
                     swapScreen = current;
                     swapReads = 0;
+                    swapArmedAt = System.currentTimeMillis();
                 }
                 taps++;
                 if (order != null) order.add("tap:" + e.label());
@@ -442,6 +469,8 @@ public final class AuditTests {
         t.typeChangeWaitMs = 200;
         t.scrollChangeWaitMs = 150;
         t.exploreChangeWaitMs = 300;
+        t.stableMs = 100;
+        t.stillBeforeFailMs = 300;
         t.minActionGapMs = 0;
         t.launchSettleMs = 10;
         t.maxTransitions = 40;
@@ -1333,6 +1362,31 @@ public final class AuditTests {
                         && Log.text().contains("the screen changed after"),
                 Log.text());
 
+        // 1b. his app exactly: the tap flickers the same activity, and the destination arrives about a second
+        //     later. Judging the first flicker is what failed step 1 of his 13-step sheet.
+        Log.clear();
+        FakeApp webview = new FakeApp()
+                .screen("Home", text(1, "Welcome", 150), el(2, "Next Screen", true, false, "", 300))
+                .screen("DivergenceOnb", text(1, "Did you get access to me", 150),
+                        text(2, "through an employer, insurer, or partner?", 240));
+        webview.swaps("Home", "Next Screen", text(1, "Welcome", 150));      // 8 elements become fewer, same activity
+        webview.swapAfterReads = 1;
+        webview.goLate("Home", "Next Screen", "DivergenceOnb");
+        webview.lateAfterMs = 600;
+        ScriptedStrategy s1b = new ScriptedStrategy(null,
+                Script.parse("tap Next Screen; expect get access to me through an employer"), "Touchkin");
+        Tester t1b = tester(webview, s1b);
+        t1b.changeWaitMs = 6000;
+        t1b.stableMs = 400;
+        t1b.run();
+        ok("stable: a partial render on the same activity is not the screen a step is judged on",
+                s1b.stepsDone == 2 && s1b.failedStep.length() == 0,
+                "done=" + s1b.stepsDone + " failed=" + s1b.failedStep + " log=" + Log.text());
+        ok("stable: the log names the screen it settled on before checking the expectation",
+                Log.text().contains("settled:") && Log.text().contains("checking expectations now"), Log.text());
+        ok("stable: the activity changing underneath restarts the wait",
+                Log.text().contains("the screen moved again"), Log.text());
+
         // 2. the same activity, new content: an app drawn by a webview never changes its window class
         Log.clear();
         FakeApp web = new FakeApp()
@@ -1368,6 +1422,54 @@ public final class AuditTests {
                 Log.text());
         ok("change wait: the dead tap is not waited out for longer than the window", took < 20000,
                 "took=" + took + " ms");
+
+        // 3b. his rule: nothing is called failed until the screen has held still for the full window
+        Log.clear();
+        FakeApp quiet = new FakeApp().screen("Home", text(1, "Nothing to see", 150));
+        ScriptedStrategy s3b = new ScriptedStrategy(null, Script.parse("expect an invoice total"), "App");
+        Tester t3b = tester(quiet, s3b);
+        t3b.stillBeforeFailMs = 600;
+        long at3b = System.currentTimeMillis();
+        t3b.run();
+        long took3b = System.currentTimeMillis() - at3b;
+        ok("hold: a failing expectation is only recorded after the screen has held still",
+                s3b.anyFailed() && took3b >= 600, "failed=" + s3b.anyFailed() + " took=" + took3b + " ms");
+        ok("hold: the log says the wait was for stillness, and names the screen",
+                Log.text().contains("hold: no change for 600 ms on") && Log.text().contains("so this is judged now"),
+                Log.text());
+        ok("hold: the failure itself is still logged in the same words as before",
+                Log.text().contains("script: step 1 failed - the screen does not show \"an invoice total\""),
+                Log.text());
+
+        // 3c. a step that would fail on a screen that is still moving is judged again, not failed
+        Log.clear();
+        FakeApp moving = new FakeApp().screen("Home", text(1, "Loading your plan", 150));
+        moving.changesAfter("Home", 700, text(1, "Your plan is ready", 150),
+                text(2, "Choose a seat", 240));      // inside the failure window, not before it
+        ScriptedStrategy s3c = new ScriptedStrategy(null, Script.parse("expect your plan is ready"), "App");
+        Tester t3c = tester(moving, s3c);
+        t3c.stillBeforeFailMs = 2000;
+        t3c.run();
+        ok("hold: a step that would fail on a screen that is still moving is judged again, and passes",
+                s3c.failedStep.length() == 0 && s3c.stepsDone == 1,
+                "failed=" + s3c.failedStep + " done=" + s3c.stepsDone + " log=" + Log.text());
+        ok("hold: the log says the step was judged again rather than failed",
+                Log.text().contains("judged again on what is there now"), Log.text());
+
+        // 3d. a step that works never pays the failure window
+        Log.clear();
+        FakeApp quick = new FakeApp()
+                .screen("Home", text(1, "Welcome", 150), el(2, "Next Screen", true, false, "", 300))
+                .screen("Second", text(1, "You are in", 150));
+        quick.go("Home", "Next Screen", "Second");
+        ScriptedStrategy s3d = new ScriptedStrategy(null,
+                Script.parse("tap Next Screen; expect You are in"), "App");
+        Tester t3d = tester(quick, s3d);
+        t3d.stillBeforeFailMs = 4000;
+        t3d.run();
+        ok("hold: a passing run never waits the failure window",
+                !Log.text().contains("hold:") && s3d.failedStep.length() == 0,
+                "log=" + Log.text());
 
         // 4. the expectation itself: wrapped, split across nodes, punctuated, plural
         ok("expect: a phrase the screen renders inside a longer sentence is on the screen",
