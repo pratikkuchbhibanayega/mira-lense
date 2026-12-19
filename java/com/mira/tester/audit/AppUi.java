@@ -22,6 +22,16 @@ public interface AppUi {
         return false;
     }
 
+    /**
+     * A small patch of the screen as a coarse grid of average colours, or null when the driver cannot see pixels.
+     *
+     * Used only to tell whether a tap that changed nothing in the tree did anything at all, and whether a
+     * control is drawn as usable. Everything is local: nothing is sent anywhere.
+     */
+    default int[] sample(int x, int y, int w, int h, int cols, int rows) {
+        return null;
+    }
+
     /** The screen as a picture, for the screens the tree does not describe. Null when there is none. */
     default Eye eye() {
         return null;

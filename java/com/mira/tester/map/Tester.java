@@ -7,6 +7,7 @@ import com.mira.tester.audit.Labels;
 import com.mira.tester.audit.Unlock;
 import com.mira.tester.audit.Judge;
 import com.mira.tester.audit.Look;
+import com.mira.tester.audit.Pixels;
 import com.mira.tester.audit.Snapshot;
 import com.mira.tester.audit.SystemDialog;
 import com.mira.tester.audit.LoginGate;
@@ -270,6 +271,31 @@ public final class Tester {
      * the screens with findings are kept first, because a picture of a clean screen is worth less than a picture
      * of a broken one.
      */
+    /** The control that carries this screen forward: Continue, Next, Done. */
+    private static El forwardControl(Snapshot now) {
+        if (now == null) return null;
+        for (El e : now.els) {
+            if (!e.visible || !e.clickable) continue;
+            String l = e.label().trim().toLowerCase(Locale.US);
+            if (l.equals("continue") || l.equals("next") || l.equals("done") || l.equals("submit")
+                    || l.equals("confirm")) return e;
+        }
+        return null;
+    }
+
+    /** A small patch of the screen over this control, averaged down, or null when pixels are not available. */
+    private int[] sampleRect(El e, Snapshot now) {
+        if (e == null || now == null) return null;
+        int x = Math.max(0, e.l), y = Math.max(0, e.t);
+        int w = Math.min(now.width, e.r) - x, h = Math.min(now.height, e.b) - y;
+        if (w < 2 || h < 2) return null;
+        try {
+            return ui.sample(x, y, w, h, 12, 6);
+        } catch (Exception ex) {
+            return null;
+        }
+    }
+
     /** The words a picture of this screen carries, joined, or "" when there is no reader. Never a reason to fail. */
     private String pictureText(Snapshot now) {
         java.util.List<com.mira.tester.audit.Seen> seen = pictureLines(now);
@@ -430,7 +456,7 @@ public final class Tester {
      * A device log is the only evidence of what ran, and a log that looks like an older build cannot be told
      * from an older build. This line makes the next log say which code is live, instead of leaving it a guess.
      */
-    public static final String BUILD_MARKER = "gate=value-only place=anchor expect=picture edge=clamped look=quiet age=row-state wait=still";
+    public static final String BUILD_MARKER = "gate=value-only place=anchor expect=picture edge=clamped look=quiet age=row-pixels wait=still";
 
     public void run(boolean fresh) {
         startedAt = System.currentTimeMillis();
@@ -1198,6 +1224,14 @@ public final class Tester {
         java.util.List<AppMap.Action> tries = ageTries(node, now, adult);
         boolean taken = false;
         String picBefore = pictureText(now);
+        El forward = forwardControl(now);
+        int[] rowBefore = sampleRect(adult.control, now);
+        int[] buttonBefore = sampleRect(forward, now);
+        if (rowBefore != null) {
+            Log.add("age: watching the row's pixels (" + (forward == null ? "no forward control found"
+                    : "and \"" + forward.label() + "\", which is " + (Pixels.colourless(buttonBefore)
+                    ? "greyed out" : "drawn as usable")) + ")");
+        }
         for (AppMap.Action a : tries) {
             quickChangeMs = Math.max(1200, Math.min(3000, stillMs * 3));
             transition(node, a, now);
@@ -1217,6 +1251,25 @@ public final class Tester {
             if (AgeGate.rowChosen(after, adult)) {
                 Log.add("gate: \"" + adult.words() + "\" is now marked as chosen on the screen, so the band "
                         + "took even though no element was added or moved");
+                node.ageChosen = adult.words();
+                taken = true;
+                break;
+            }
+            // The pixels: a chosen card turns blue and grows a tick, and neither of those is an element. This
+            // is local, a small crop averaged down, and it is the only evidence his app gives.
+            int[] rowAfter = sampleRect(adult.control, after);
+            if (rowBefore != null && rowAfter != null && Pixels.changed(rowBefore, rowAfter, 24, 3)) {
+                Log.add("age: the row's own pixels changed after tapping \"" + adult.words() + "\", so the band "
+                        + "took");
+                node.ageChosen = adult.words();
+                taken = true;
+                break;
+            }
+            int[] buttonAfter = sampleRect(forward, after);
+            if (buttonBefore != null && buttonAfter != null && Pixels.colourless(buttonBefore)
+                    && !Pixels.colourless(buttonAfter)) {
+                Log.add("age: \"" + (forward == null ? "the forward control" : forward.label())
+                        + "\" went from greyed out to drawn as usable, so the band took");
                 node.ageChosen = adult.words();
                 taken = true;
                 break;

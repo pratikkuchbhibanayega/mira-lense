@@ -262,6 +262,25 @@ public final class AndroidAppUi implements AppUi {
      * gate here is static and holds the whole capture, so no two captures can overlap or sit inside the
      * platform's interval. Error 3 is retried after the gap rather than being reported as a dead end.
      */
+    /**
+     * A patch of the screen as a coarse colour grid, for the judgements only pixels can settle: did a card change
+     * colour when it was chosen, is that button drawn as usable yet. Local only - nothing leaves the phone.
+     */
+    public int[] sample(int x, int y, int w, int h, int cols, int rows) {
+        try {
+            android.graphics.Bitmap full = screenshot();
+            if (full == null) return null;
+            int left = Math.max(0, x), top = Math.max(0, y);
+            int width = Math.min(w, full.getWidth() - left), height = Math.min(h, full.getHeight() - top);
+            if (width < 2 || height < 2) return null;
+            int[] argb = new int[width * height];
+            full.getPixels(argb, 0, width, left, top, width, height);
+            return com.mira.tester.audit.Pixels.sample(argb, width, height, cols, rows);
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
     public android.graphics.Bitmap screenshot() {
         if (android.os.Build.VERSION.SDK_INT < 30) return null;
         synchronized (SHOT_LOCK) {

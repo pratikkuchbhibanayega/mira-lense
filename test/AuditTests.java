@@ -96,6 +96,26 @@ public final class AuditTests {
         String swapScreen = null;
         int swapReads = 0;
 
+        /** True when the fake screen paints pixels: the row's patch changes once it is selected. */
+        boolean paints = false;
+        /** True when the app shows a choice on screen but reports nothing to the accessibility tree. */
+        boolean stateInvisible = false;
+        final java.util.Set<Integer> painted = new java.util.HashSet<Integer>();
+
+        public int[] sample(int x, int y, int w, int h, int cols, int rows) {
+            if (!paints) return null;
+            boolean chosen = false;
+            for (El e : screens.get(current)) {
+                int cx = (e.l + e.r) / 2, cy = (e.t + e.b) / 2;
+                if (cx < x || cx > x + w || cy < y || cy > y + h) continue;
+                if (e.selected || painted.contains(e.index)) chosen = true;
+            }
+            int[] out = new int[cols * rows];
+            int colour = chosen ? 0x2f6fed : 0xe6e6e6;      // blue once chosen, grey before
+            for (int i = 0; i < out.length; i++) out[i] = colour;
+            return out;
+        }
+
         /** A tap whose only effect is the row becoming selected, as a chosen radio card does. */
         final Map<String, Integer> selectsOnTap = new LinkedHashMap<String, Integer>();
 
@@ -236,7 +256,8 @@ public final class AuditTests {
                 if (e.index != index) continue;
                 Integer picks = selectsOnTap.get(current + "|" + e.label());
                 if (picks != null) {
-                    for (El row : screens.get(current)) if (row.index == picks) row.selected = true;
+                    if (stateInvisible) painted.add(picks);     // the app paints it but tells the tree nothing
+                    else for (El row : screens.get(current)) if (row.index == picks) row.selected = true;
                 }
                 List<El> swap = swapOnTap.get(current + "|" + e.label());
                 if (swap != null) {
@@ -524,6 +545,7 @@ public final class AuditTests {
         screenLookTests();
         ageRowPartsTests();
         selectionChangeTests();
+        pixelSelectionTests();
         drawWaitTests();
         pictureAndSafetyTests();
         wordsThenButtonsTests();
@@ -2003,6 +2025,50 @@ public final class AuditTests {
         ok("selection: a selected node changes the screen's fingerprint",
                 !before.fingerprint().equals(after.fingerprint()),
                 before.fingerprint() + " vs " + after.fingerprint());
+    }
+
+    /**
+     * His app does not report a selection to the tree at all: the element list is identical before and after, and
+     * the only change is that the card turns blue. The pixels are the evidence, and they are compared on the
+     * phone.
+     */
+    static void pixelSelectionTests() throws Exception {
+        Log.clear();
+        El card = new El(2, "android.widget.TextView", "", "18 years and older", "", "", 131, 1593, 949, 1650,
+                false, false, false, false, false, true, true);
+        El box = new El(3, "android.widget.FrameLayout", "", "", "", "", 0, 1527, 1080, 1755,
+                true, false, false, false, false, true, true);
+        FakeApp app = new FakeApp()
+                .screen("Home", text(1, "Welcome", 120), el(5, "Start", true, false, "", 200))
+                .screen("Age", text(6, "miratest, how old are you?", 100), card, box)
+                .go("Home", "Start", "Age");
+        app.paints = true;
+        app.stateInvisible = true;           // the tree never says the row is chosen; only the paint changes
+        app.selects("Age", "", 3);
+        Tester t = tester(app, new Greedy());
+        t.run();
+        ok("pixels: a card that only changes colour still counts as chosen",
+                Log.text().contains("the row's own pixels changed"), Log.text());
+        ok("pixels: the band is recorded as chosen rather than written off",
+                !Log.text().contains("so the band was not chosen"), Log.text());
+
+        // and the comparison itself: a blue patch is not a grey one, and noise is not a change
+        int[] grey = new int[72];
+        int[] blue = new int[72];
+        java.util.Arrays.fill(grey, 0xe6e6e6);
+        java.util.Arrays.fill(blue, 0x2f6fed);
+        ok("pixels: a card turning blue is a change",
+                com.mira.tester.audit.Pixels.changed(grey, blue, 24, 3), null);
+        int[] nearly = grey.clone();
+        nearly[0] = 0xe8e8e8;
+        ok("pixels: one cell moving by a couple of levels is not a change",
+                !com.mira.tester.audit.Pixels.changed(grey, nearly, 24, 3), null);
+        ok("pixels: grey reads as colourless and blue does not",
+                com.mira.tester.audit.Pixels.colourless(grey) && !com.mira.tester.audit.Pixels.colourless(blue),
+                null);
+        ok("pixels: a sample of a real grid is an average, not one pixel",
+                com.mira.tester.audit.Pixels.sample(new int[]{0xffffff, 0x000000, 0xffffff, 0x000000},
+                        2, 2, 1, 1)[0] != 0xffffff, null);
     }
 
     /** An arrow with no label, named only by its direction: matched by shape and place, never by guessing. */
