@@ -504,6 +504,7 @@ public final class AuditTests {
         arrowShapeTests();
         screenChangeTests();
         changeWaitTests();
+        sheetValueAndAgeTargetTests();
         drawWaitTests();
         pictureAndSafetyTests();
         wordsThenButtonsTests();
@@ -1486,6 +1487,80 @@ public final class AuditTests {
                 !com.mira.tester.audit.Step.shows("Order placed", "Your order is confirmed"), null);
         ok("expect: an empty expectation passes, as before",
                 com.mira.tester.audit.Step.shows("anything", "  "), null);
+    }
+
+    /**
+     * His 1.1.37 run, the two things left. Step 4 of his sheet is "enter code: ccptest", and the login gate
+     * took the Skip hatch before the step was ever considered, so his own test value was never typed. And the
+     * age row was tapped on an empty node beside the label instead of the row.
+     */
+    static void sheetValueAndAgeTargetTests() {
+        // 1. the sheet supplies the value: the gate steps aside and the value is typed
+        Log.clear();
+        FakeApp code = new FakeApp()
+                .screen("Home", text(1, "Welcome", 150), el(2, "Continue", true, false, "", 300))
+                .screen("Code", text(1, "Enter your referral code", 150),
+                        el(2, "Referral Code", false, true, "Referral Code", 300),
+                        el(3, "Skip", true, false, "", 400),
+                        el(4, "Apply", true, false, "", 500))
+                .screen("Done", text(1, "Your code is applied", 150))
+                .go("Home", "Continue", "Code")
+                .go("Code", "Apply", "Done");
+        ScriptedStrategy sc = new ScriptedStrategy(null,
+                Script.parse("tap Continue; enter code: ccptest; tap Apply; expect your code is applied"),
+                "Touchkin");
+        Tester tc = tester(code, sc);
+        tc.run();
+        ok("sheet value: a code the sheet supplies is typed, not skipped",
+                code.lastTyped.equals("ccptest") && code.types == 1,
+                "typed=" + code.lastTyped + " types=" + code.types + " log=" + Log.text());
+        ok("sheet value: the gate says why it stepped aside",
+                Log.text().contains("the sheet supplies the value for that field"), Log.text());
+        ok("sheet value: the step passes and the flow reaches the next screen",
+                sc.failedStep.length() == 0 && sc.stepsDone == 4,
+                "failed=" + sc.failedStep + " done=" + sc.stepsDone + " end=" + tc.endKind);
+
+        // 2. the sheet supplies nothing: the gate keeps its teeth and takes the way past
+        Log.clear();
+        FakeApp code2 = new FakeApp()
+                .screen("Home", text(1, "Welcome", 150), el(2, "Continue", true, false, "", 300))
+                .screen("Code", text(1, "Enter your referral code", 150),
+                        el(2, "Referral Code", false, true, "Referral Code", 300),
+                        el(3, "Skip", true, false, "", 400))
+                .screen("Done", text(1, "You are in", 150))
+                .go("Home", "Continue", "Code")
+                .go("Code", "Skip", "Done");
+        ScriptedStrategy sc2 = new ScriptedStrategy(null,
+                Script.parse("tap Continue; tap Skip; expect you are in"), "Touchkin");
+        Tester tc2 = tester(code2, sc2);
+        tc2.run();
+        ok("sheet value: with no value from the sheet, the gate still skips the code screen",
+                code2.types == 0 && Log.text().contains("taking the escape hatch"),
+                "types=" + code2.types + " log=" + Log.text());
+
+        // 3. the age row: the label is not clickable and the only control is an empty node beside it
+        Log.clear();
+        El narrow = new El(2, "android.widget.TextView", "", "18-64 years old", "", "", 140, 420, 900, 490,
+                false, false, false, false, false, true, true);
+        El beside = new El(3, "android.widget.FrameLayout", "", "", "", "", 40, 425, 120, 485,
+                true, false, false, false, false, true, true);
+        El minor = new El(4, "android.widget.TextView", "", "13-17 years old", "", "", 140, 300, 900, 370,
+                false, false, false, false, false, true, true);
+        El minorBox = new El(5, "android.widget.FrameLayout", "", "", "", "", 40, 305, 120, 365,
+                true, false, false, false, false, true, true);
+        FakeApp age = new FakeApp()
+                .screen("Home", text(1, "Welcome", 120), el(6, "Start", true, false, "", 200))
+                .screen("Age", text(7, "How old are you?", 100), minor, minorBox, narrow, beside)
+                .go("Home", "Start", "Age");
+        Tester ta = tester(age, new Greedy());
+        ta.run();
+        ok("age row: an empty node beside the label is not tapped",
+                !age.tapIndexes.contains(3) || age.tapPoints.size() > 0,
+                "indexes=" + age.tapIndexes + " points=" + age.tapPoints + " log=" + Log.text());
+        ok("age row: the tap lands on the label's own point",
+                age.tapPoints.contains("520,455"), "points=" + age.tapPoints + " log=" + Log.text());
+        ok("age row: the log says it tapped the words rather than an empty node",
+                Log.text().contains("taps the words themselves"), Log.text());
     }
 
     /** An arrow with no label, named only by its direction: matched by shape and place, never by guessing. */

@@ -263,6 +263,51 @@ public final class ScriptedStrategy implements Strategy {
         return null;
     }
 
+    /**
+     * True when the step in front of Mira is a typing step that supplies a value, and the field it names is on
+     * this screen.
+     *
+     * A value his sheet gives ("enter code: ccptest") is his own test data, not a credential Mira invented. The
+     * login gate exists to stop Mira making up a login or a code; when the sheet supplies one there is nothing
+     * invented, so the gate steps aside and the value is typed.
+     */
+    public boolean suppliesValueFor(Snapshot now) {
+        if (script == null || step >= script.size() || now == null) return false;
+        Step s = Step.of(script.step(step));
+        if (s.kind == Step.Kind.TYPE && s.text.length() > 0) {
+            for (El e : now.els) {
+                if (!e.editable || !e.visible || !e.enabled) continue;
+                if (Step.matches(e.label(), s.field) || Step.matches(e.text, s.field)
+                        || Step.matches(e.desc, s.field) || Step.matches(e.hint, s.field)) return true;
+            }
+        }
+        // The value may already be in the field. The step after typing is usually the button on that same
+        // screen ("Apply", "Continue"), and the gate must not skip the screen now that the sheet's own value is
+        // sitting in it.
+        if (lastValue.length() == 0) return false;
+        String want = lastValue.toLowerCase(java.util.Locale.US);
+        for (El e : now.els) {
+            if (!e.editable || !e.visible) continue;
+            if (e.text.toLowerCase(java.util.Locale.US).contains(want)) return true;
+        }
+        return false;
+    }
+
+    /** The last value his sheet gave that Mira typed, so the gate knows the field holds it. */
+    private String lastValue = "";
+
+    /**
+     * True when the typing step in front of Mira carries a value his sheet gave. Such a value is his own test
+     * data, so the rule that stops Mira typing a person's details into an app steps aside for it - the same
+     * way the login gate does.
+     */
+    public boolean sheetValue(String text) {
+        if (script == null || step >= script.size()) return false;
+        Step s = Step.of(script.step(step));
+        return s.kind == Step.Kind.TYPE && s.text.length() > 0
+                && s.text.equals(text == null ? "" : text);
+    }
+
     /** Every word on the screen, for an expectation to be checked against. */
     private static String words(Snapshot now) {
         if (now == null) return "";
@@ -476,6 +521,8 @@ public final class ScriptedStrategy implements Strategy {
         if (pending == null || !edge.action.key.equals(pending.key)) return;
         // Done means the screen changed, which covers a tap that landed and a field that took the text.
         if (edge.navigated()) {
+            Step landed = Step.of(currentStep());
+            if (landed.kind == Step.Kind.TYPE && landed.text.length() > 0) lastValue = landed.text;
             Log.add("script: step " + (step + 1) + " done (\"" + currentStep() + "\")");
             markLine(step);
             stepsDone++;

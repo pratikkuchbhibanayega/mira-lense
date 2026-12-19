@@ -517,7 +517,14 @@ public final class Tester {
                     continue;
                 }
                 String gate = LoginGate.detect(now);
-                if (gate.length() > 0) {
+                if (gate.length() > 0 && strategy instanceof ScriptedStrategy
+                        && ((ScriptedStrategy) strategy).suppliesValueFor(now)) {
+                    // His sheet gave the value for this field. That is his own test data, not a credential Mira
+                    // invented, so the gate steps aside for it and the step is carried out as written.
+                    Log.add("gate: \"" + node.name() + "\" shows " + gate + ", but the sheet supplies the value "
+                            + "for that field (\"" + ((ScriptedStrategy) strategy).currentStep()
+                            + "\"), so Mira types it instead of skipping the screen");
+                } else if (gate.length() > 0) {
                     node.gateAsked = true;
                     node.gated = gate;
                     AppMap.Action hatch = escapeHatch(node);
@@ -769,6 +776,14 @@ public final class Tester {
         El el = null;
         for (El e : before.actionable()) if (e.index == action.index) el = e;
         String refusal = refusal(action, el);
+        if (refusal != null && "type".equals(action.kind) && strategy instanceof ScriptedStrategy
+                && ((ScriptedStrategy) strategy).sheetValue(action.text)) {
+            // The value is his, written in his sheet for this step. Nothing is invented, so the rule that keeps
+            // Mira out of a person's own details does not apply to it.
+            Log.add("safety: \"" + action.label + "\" takes the value his sheet gave for this step, so Mira "
+                    + "types it instead of leaving the field alone");
+            refusal = null;
+        }
         AppMap.Edge edge = map.record(node.fingerprint, action, transitions + 1);
         action.oneWay = action.oneWay || ONE_WAY.matcher(action.label == null ? "" : action.label).find();
         transitions++;
@@ -841,6 +856,16 @@ public final class Tester {
             edge.why = "the screen now belongs to " + afterPkg;
             Log.add("changed: \"" + node.name()
                     + "\" -> left the app for " + afterPkg);
+        } else if ("type".equals(action.kind) && after.fingerprint().equals(before.fingerprint())
+                && holdsText(after, action.text == null || action.text.length() == 0 ? PROBE : action.text)) {
+            // Typing into a field does not change the screen's structure - the field's contents are state, not
+            // structure - so the screen looks the same before and after. The text being in the field is the
+            // evidence that the step was carried out, and it is the only evidence there is.
+            edge.outcome = "moved";
+            edge.why = "the field kept the text that was typed into it";
+            edge.to = after.fingerprint();
+            Log.add("changed: the field \"" + action.label + "\" kept \""
+                    + (action.text == null ? "" : action.text) + "\", so the typing landed");
         } else if (after.fingerprint().equals(before.fingerprint())) {
             edge.outcome = "same";
             edge.why = "the screen stayed exactly as it was";
@@ -960,6 +985,41 @@ public final class Tester {
      * mental health app. So an adult band is chosen deliberately and said out loud, and an app that offers only
      * minors' bands stops the run with a finding instead of being answered as a child.
      */
+    /**
+     * The tap a person would make on an age row.
+     *
+     * A radio row is one target, but the tree often reports it as a label with an empty tap target beside it -
+     * and that empty node is what Mira used to press, which moved nothing and made the band look untappable. The
+     * label itself comes first when it can be pressed, then the smallest box that holds it, and only when
+     * nothing there is pressable does the tap land on the label's own point.
+     */
+    private AppMap.Action ageTarget(AppMap.Node node, Snapshot now, AgeGate.Band band) {
+        String words = band.words();
+        El label = AgeGate.labelFor(now, words);
+        El control = band.control;
+        if (label != null && !control.label().equals(words)) {
+            if (label.actionable()) {
+                Log.add("gate: \"" + words + "\" is its own control, so Mira taps the label, not the empty node "
+                        + "beside it");
+                return actionAt(node, label.index, "tap", "choosing an adult age band");
+            }
+            El box = AgeGate.boxAround(now, label);
+            if (box != null && box.index != control.index) {
+                Log.add("gate: \"" + words + "\" is tapped on the row that holds it");
+                return actionAt(node, box.index, "tap", "choosing an adult age band");
+            }
+            if (box == null) {
+                int cx = (label.l + label.r) / 2, cy = (label.t + label.b) / 2;
+                Log.add("gate: nothing around \"" + words + "\" can be pressed, so Mira taps the words "
+                        + "themselves at " + cx + "," + cy);
+                AppMap.Action a = AppMap.Action.at(cx, cy, words);
+                a.gen = now.gen;
+                return a;
+            }
+        }
+        return actionAt(node, control.index, "tap", "choosing an adult age band");
+    }
+
     private String ageStep(AppMap.Node node, Snapshot now) throws Exception {
         if (node.ageChecked) return "";
         if (!AgeGate.isAgeScreen(now)) return "";
@@ -984,20 +1044,27 @@ public final class Tester {
         }
         Log.add("gate: \"" + node.name() + "\" asks for an age band; choosing \"" + adult.words()
                 + "\" (an adult band) out of " + offered);
-        transition(node, actionAt(node, adult.control.index, "tap", "choosing an adult age band"), now);
+        transition(node, ageTarget(node, now, adult), now);
         AppMap.Edge taken = map.edges().isEmpty() ? null : map.edges().get(map.edges().size() - 1);
         if (taken != null && "same".equals(taken.outcome) && !node.ageRetried) {
             // Some apps put a decorative circle beside the row, and the circle is the thing that takes the tap.
             // If the band's control did nothing, the other control on that row gets one try before the band is
             // written off as untappable.
             node.ageRetried = true;
-            for (El e : now.actionable()) {
-                if (e.index == adult.control.index) continue;
-                if (!adult.words().equals(Labels.nearbyText(now, e))) continue;
-                Log.add("gate: \"" + adult.words() + "\" did not take from that control; trying the one on "
-                        + "the same row");
-                transition(node, actionAt(node, e.index, "tap", "choosing an adult age band"), now);
-                break;
+            El label = AgeGate.labelFor(now, adult.words());
+            if (label != null && label.actionable() && label.index != adult.control.index) {
+                Log.add("gate: \"" + adult.words() + "\" did not take from that control; tapping the label "
+                        + "itself, which is a control of its own");
+                transition(node, actionAt(node, label.index, "tap", "choosing an adult age band"), now);
+            } else {
+                for (El e : now.actionable()) {
+                    if (e.index == adult.control.index) continue;
+                    if (!adult.words().equals(Labels.nearbyText(now, e))) continue;
+                    Log.add("gate: \"" + adult.words() + "\" did not take from that control; trying the one on "
+                            + "the same row");
+                    transition(node, actionAt(node, e.index, "tap", "choosing an adult age band"), now);
+                    break;
+                }
             }
         }
         // Only claim the choice when the band actually took the tap. A band that does nothing is a finding

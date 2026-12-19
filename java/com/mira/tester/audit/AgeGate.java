@@ -35,6 +35,32 @@ public final class AgeGate {
     }
 
     /** One age band on the screen, with the control that selects it. */
+    /** The element on the screen that carries these words as its own label, if there is one. */
+    public static El labelFor(Snapshot s, String words) {
+        if (s == null || words == null) return null;
+        String want = words.trim();
+        if (want.length() == 0) return null;
+        El best = null;
+        for (El e : s.els) {
+            if (!e.visible) continue;
+            if (!e.label().equals(want)) continue;
+            if (best == null || area(e) < area(best)) best = e;     // the label itself, not a container around it
+        }
+        return best;
+    }
+
+    /** The tightest clickable box whose bounds contain the label's centre: the row the label sits on. */
+    public static El boxAround(Snapshot s, El label) {
+        if (s == null || label == null) return null;
+        int cx = (label.l + label.r) / 2, cy = (label.t + label.b) / 2;
+        El best = null;
+        for (El e : s.actionable()) {
+            if (cx < e.l || cx > e.r || cy < e.t || cy > e.b) continue;
+            if (best == null || area(e) < area(best)) best = e;
+        }
+        return best;
+    }
+
     public static final class Band {
         public final El control;
         public final String text;
