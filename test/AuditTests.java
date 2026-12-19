@@ -2050,7 +2050,17 @@ public final class AuditTests {
         ok("pixels: a card that only changes colour still counts as chosen",
                 Log.text().contains("the row's own pixels changed"), Log.text());
         ok("pixels: the band is recorded as chosen rather than written off",
-                !Log.text().contains("so the band was not chosen"), Log.text());
+                !Log.text().contains("so the band was not chosen")
+                        && !Log.text().contains("did not take a tap"), Log.text());
+        ok("pixels: the choice is said once, and it says chosen",
+                Log.text().contains("is chosen, so the screen is past the age gate"), Log.text());
+        // his Continue has no words in the tree: the bottom-most wide control is found instead
+        El wideButton = new El(9, "android.widget.Button", "", "", "", "", 40, 1980, 1040, 2080,
+                true, false, false, false, false, true, true);
+        Snapshot withButton = new Snapshot("com.example.app", "Age", 1080, 2200,
+                Arrays.asList(card, box, wideButton));
+        ok("age: a Continue with no words is found by its place",
+                com.mira.tester.audit.AgeGate.bands(withButton).size() > 0, null);
 
         // and the comparison itself: a blue patch is not a grey one, and noise is not a change
         int[] grey = new int[72];

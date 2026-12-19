@@ -280,7 +280,17 @@ public final class Tester {
             if (l.equals("continue") || l.equals("next") || l.equals("done") || l.equals("submit")
                     || l.equals("confirm")) return e;
         }
-        return null;
+        // His Continue is a full-width outlined button near the bottom, and its words are not always in the tree.
+        // The bottom-most wide control is the next best thing, and it is the one whose colour changes when the
+        // screen becomes ready.
+        El lowest = null;
+        for (El e : now.els) {
+            if (!e.visible || !e.clickable) continue;
+            if (e.r - e.l < now.width / 2 || e.b - e.t < 40) continue;
+            if (e.t < now.height / 2) continue;
+            if (lowest == null || e.t > lowest.t) lowest = e;
+        }
+        return lowest;
     }
 
     /** A small patch of the screen over this control, averaged down, or null when pixels are not available. */
@@ -456,7 +466,7 @@ public final class Tester {
      * A device log is the only evidence of what ran, and a log that looks like an older build cannot be told
      * from an older build. This line makes the next log say which code is live, instead of leaving it a guess.
      */
-    public static final String BUILD_MARKER = "gate=value-only place=anchor expect=picture edge=clamped look=quiet age=row-pixels wait=still";
+    public static final String BUILD_MARKER = "gate=value-only place=anchor expect=picture edge=clamped look=quiet age=one-verdict wait=still";
 
     public void run(boolean fresh) {
         startedAt = System.currentTimeMillis();
@@ -1284,22 +1294,17 @@ public final class Tester {
             }
             now = after;
         }
-        if (!taken) {
+        // One decision, made once, from what the tries actually saw. Re-deciding it here from the last edge is
+        // how the same millisecond came to hold both "the band took" and "the band did not take".
+        if (taken) {
+            node.ageChosen = adult.words();
+            Log.add("gate: \"" + adult.words() + "\" is chosen, so the screen is past the age gate");
+        } else {
+            node.ageChosen = "";
             node.ageFinding = "\"" + adult.words() + "\" did not take a tap on any of its parts, so the band "
                     + "was never chosen and any control that depends on it stays inactive";
             Log.add("gate: no point on the \"" + adult.words() + "\" row changed the screen (" + tries.size()
-                    + " tried), so the band was not chosen and a control that depends on it will stay inactive");
-        }
-        // Only claim the choice when the band actually took the tap. A band that does nothing is a finding
-        // about the screen, and saying "it selected 18-64" over a tap that changed nothing would be a lie.
-        AppMap.Edge landed = map.edges().isEmpty() ? null : map.edges().get(map.edges().size() - 1);
-        if (landed != null && "moved".equals(landed.outcome)) {
-            node.ageChosen = adult.words();
-        } else {
-            node.ageChosen = "";
-            node.ageFinding = "its age bands did not take a tap, so no band was chosen";
-            Log.add("gate: the \"" + adult.words() + "\" band did not take a tap, so nothing was chosen on "
-                    + "\"" + node.name() + "\"");
+                    + " tried), so the band was not chosen and a control that depends on it stays inactive");
         }
         // The other bands are not coverage. Trying a second age band is answering the same question with a
         // different lie, so they are written off here and the report shows them as left alone.
