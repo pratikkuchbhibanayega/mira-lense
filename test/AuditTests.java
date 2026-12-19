@@ -2143,8 +2143,10 @@ public final class AuditTests {
         app.paints = true;
         app.stateInvisible = true;
         app.selects("Age", "", 3);
+        // his sheet's real shape: the check for the screen sits between the two taps
         ScriptedStrategy s = new ScriptedStrategy(null,
-                Script.parse("tap Start; tap 18 years and older; tap Continue; expect before you start"), "Touchkin");
+                Script.parse("tap Start; expect how old are you; tap 18 years and older; tap Continue; "
+                        + "expect before you start"), "Touchkin");
         Tester t = tester(app, s);
         t.run();
         ok("gate step: the sheet's own tap of the band is not performed a second time",
@@ -2152,7 +2154,7 @@ public final class AuditTests {
         ok("gate step: the band is not tapped again after the gate chose it",
                 app.tapPoints.size() <= 2, "points=" + app.tapPoints + " log=" + Log.text());
         ok("gate step: the flow carries on to Continue and finishes",
-                s.failedStep.length() == 0 && s.stepsDone >= 4,
+                s.failedStep.length() == 0 && s.stepsDone >= 5,
                 "failed=" + s.failedStep + " done=" + s.stepsDone + " end=" + t.endKind + " log=" + Log.text());
 
         // a coordinate tap is aimed at where the control is now, not where it was when it was read

@@ -183,6 +183,14 @@ public final class ScriptedStrategy implements Strategy {
             done = true;
             return null;
         }
+        // A line the gate has already carried out is done, not repeated: skip it when the flow reaches it.
+        while (step < script.size() && step < lineDone.size() && Boolean.TRUE.equals(lineDone.get(step))) {
+            Log.add("script: step " + Steps.actionAt(script, step) + " was already carried out, so it is skipped");
+            step++;
+            attempts = 0;
+            scrolls = 0;
+            sweep = 0;
+        }
         // Expectations need no action: they are settled here, in order, so "expect" can sit between two steps.
         while (step < script.size()) {
             Step s = Step.of(script.step(step));
@@ -796,14 +804,25 @@ public final class ScriptedStrategy implements Strategy {
      */
     public boolean stepJustDone(String did) {
         if (script == null || step >= script.size() || did == null) return false;
-        Step s = Step.of(script.step(step));
+        // His sheet alternates a step and a check, so the line in front of Mira is usually the check for the
+        // screen the gate just changed. The look goes past the checks - the same distance the value lookahead
+        // uses - to the next real action, and only that action is consumed. The checks still run in their turn.
+        int at = -1;
+        for (int i = step; i < script.size() && i < step + 4; i++) {
+            Step s = Step.of(script.step(i));
+            if (s.kind == Step.Kind.EXPECT) continue;
+            at = i;
+            break;
+        }
+        if (at < 0) return false;
+        Step s = Step.of(script.step(at));
         if (s.kind != Step.Kind.TAP) return false;
         if (!Step.matches(did, s.text) && !Step.matches(s.text, did)) return false;
-        Log.add("script: step " + Steps.actionAt(script, step) + " (\"" + s.raw + "\") is what the gate just "
+        Log.add("script: step " + Steps.actionAt(script, at) + " (\"" + s.raw + "\") is what the gate just "
                 + "did, so it counts as done");
-        markLine(step);
+        while (lineDone.size() <= at) lineDone.add(Boolean.FALSE);
+        lineDone.set(at, Boolean.TRUE);
         stepsDone++;
-        step++;
         attempts = 0;
         scrolls = 0;
         sweep = 0;
