@@ -188,14 +188,33 @@ public final class ScriptedStrategy implements Strategy {
             Step s = Step.of(script.step(step));
             if (s.kind != Step.Kind.EXPECT) break;
             String onScreen = words(now);
-            boolean held = Step.shows(onScreen, s.text);
+            boolean held = Step.showsExact(onScreen, s.text);
             if (!held) {
                 // The words can be on the screen and not in the tree: a screen drawn in a way accessibility
                 // cannot see still has its text on it, and the picture reader already proved on his phone that
                 // it can read it. So an expectation falls back to the picture the same way a tap does.
                 String picture = pictureWords(now);
-                if (picture.length() > 0 && Step.shows(picture, s.text)) {
+                if (picture.length() > 0 && Step.showsExact(picture, s.text)) {
                     Log.add("expect: \"" + s.text + "\" is not in the tree, but the picture shows it");
+                    held = true;
+                } else if (picture.length() > 0) {
+                    // A reader misreads a glyph now and then: a capital I as a lowercase l, an O as a zero. The
+                    // match is allowed about one character in eight, and the log says how much slack was used so
+                    // the tolerance can be seen rather than felt.
+                    Step.Near near = Step.near(picture, s.text);
+                    if (near != null) {
+                        Log.add("expect: the picture says \"" + near.found + "\" which matches \"" + s.text
+                                + "\" with " + near.distance + " character(s) of difference (up to "
+                                + near.tolerance + " allowed)");
+                        held = true;
+                    }
+                }
+            }
+            if (!held) {
+                Step.Near near = Step.near(onScreen, s.text);
+                if (near != null) {
+                    Log.add("expect: the tree says \"" + near.found + "\" which matches \"" + s.text
+                            + "\" with " + near.distance + " character(s) of difference");
                     held = true;
                 }
             }

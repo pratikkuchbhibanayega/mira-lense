@@ -546,6 +546,7 @@ public final class AuditTests {
         ageRowPartsTests();
         selectionChangeTests();
         pixelSelectionTests();
+        ocrToleranceTests();
         drawWaitTests();
         pictureAndSafetyTests();
         wordsThenButtonsTests();
@@ -2079,6 +2080,45 @@ public final class AuditTests {
         ok("pixels: a sample of a real grid is an average, not one pixel",
                 com.mira.tester.audit.Pixels.sample(new int[]{0xffffff, 0x000000, 0xffffff, 0x000000},
                         2, 2, 1, 1)[0] != 0xffffff, null);
+    }
+
+    /**
+     * His 1.1.46 run: the screen says "What do I call you?" and the reader returned "What dol call you?" - a
+     * capital I read as a lowercase l, and the spacing shifted with it. One glyph must not fail a step.
+     */
+    static void ocrToleranceTests() throws Exception {
+        ok("ocr: a capital I read as a lowercase l still matches",
+                com.mira.tester.audit.Step.shows("What dol call you?", "What do I call you"), null);
+        ok("ocr: the spacing the reader shifted does not matter",
+                com.mira.tester.audit.Step.shows("WhatdoIcall you", "What do I call you"), null);
+        ok("ocr: an O read as a zero still matches",
+                com.mira.tester.audit.Step.shows("C0ntinue", "Continue"), null);
+        ok("ocr: a phrase that is genuinely not there still fails",
+                !com.mira.tester.audit.Step.shows("12:04 A What do I call you? B aril: 82", "Your order is confirmed"),
+                null);
+        ok("ocr: a different question is not the same question",
+                !com.mira.tester.audit.Step.shows("What is your email?", "What do I call you"), null);
+
+        // the whole run: the picture carries the words with one misread glyph, and the step passes
+        Log.clear();
+        FakeApp app = new FakeApp()
+                .screen("Home", text(1, "Welcome", 150), el(2, "Continue", true, false, "", 300))
+                .screen("Name", text(3, "ActivityAskName", 120))
+                .go("Home", "Continue", "Name");
+        app.picture = Arrays.asList(
+                new com.mira.tester.audit.Seen("12:04 A", 900, 20, 1000, 60),
+                new com.mira.tester.audit.Seen("What dol call you?", 200, 600, 880, 660),
+                new com.mira.tester.audit.Seen("B aril: 82", 60, 1800, 400, 1860));
+        ScriptedStrategy s = new ScriptedStrategy(null,
+                Script.parse("tap Continue; expect What do I call you"), "Touchkin");
+        s.setEye(app.eye());
+        Tester t = tester(app, s);
+        t.run();
+        ok("ocr: the step passes on a one-glyph misread",
+                s.failedStep.length() == 0 && s.stepsDone == 2,
+                "failed=" + s.failedStep + " done=" + s.stepsDone + " log=" + Log.text());
+        ok("ocr: the log says how much slack was used",
+                Log.text().contains("character(s) of difference"), Log.text());
     }
 
     /** An arrow with no label, named only by its direction: matched by shape and place, never by guessing. */

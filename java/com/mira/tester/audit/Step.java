@@ -139,6 +139,11 @@ public final class Step {
      * A false failure here is worse than a lenient pass: it stops the rest of his sheet.
      */
     public static boolean shows(String onScreen, String expected) {
+        return showsExact(onScreen, expected) || near(onScreen, expected) != null;
+    }
+
+    /** The same question without the reader's tolerance: the words are there, character for character. */
+    public static boolean showsExact(String onScreen, String expected) {
         if (expected == null || expected.trim().length() == 0) return true;
         String want = normal(expected);
         if (want.length() == 0) return true;
@@ -150,6 +155,83 @@ public final class Step {
         List<String> hw = words(onScreen);
         for (String w : ww) if (!hasWord(hw, w)) return false;
         return true;
+    }
+
+    /** What an approximate match found, so the log can say how much slack was used. */
+    public static final class Near {
+        public final String found;      // the screen's own characters that matched
+        public final int distance;      // how many characters were different
+        public final int tolerance;     // how many were allowed
+
+        Near(String found, int distance, int tolerance) {
+            this.found = found;
+            this.distance = distance;
+            this.tolerance = tolerance;
+        }
+    }
+
+    /**
+     * The closest run of the screen's characters to the expected phrase, when it is close enough.
+     *
+     * The tolerance is about one character in eight, and never less than one, so a short phrase still has to be
+     * nearly exact. Whitespace and punctuation are ignored entirely: they carry no meaning here and the reader
+     * is unreliable about them.
+     */
+    public static Near near(String onScreen, String expected) {
+        String want = ocr(expected);
+        String have = ocr(onScreen);
+        if (want.length() < 6 || have.length() < want.length()) return null;
+        int tolerance = Math.max(1, want.length() / 8);
+        int best = Integer.MAX_VALUE;
+        int at = -1;
+        int bestLen = want.length();
+        for (int i = 0; i + want.length() - tolerance <= have.length(); i++) {
+            int len = Math.min(want.length() + tolerance, have.length() - i);
+            String window = have.substring(i, i + len);
+            int d = distance(window, want, tolerance);
+            if (d < best) {
+                best = d;
+                at = i;
+                bestLen = len;
+            }
+            if (best == 0) break;
+        }
+        if (at < 0 || best > tolerance) return null;
+        return new Near(have.substring(at, Math.min(have.length(), at + bestLen)), best, tolerance);
+    }
+
+    /** Edit distance, giving up as soon as it is past what would be accepted. */
+    static int distance(String a, String b, int cap) {
+        int[] prev = new int[b.length() + 1];
+        int[] cur = new int[b.length() + 1];
+        for (int j = 0; j <= b.length(); j++) prev[j] = j;
+        for (int i = 1; i <= a.length(); i++) {
+            cur[0] = i;
+            int rowMin = cur[0];
+            for (int j = 1; j <= b.length(); j++) {
+                int cost = a.charAt(i - 1) == b.charAt(j - 1) ? 0 : 1;
+                cur[j] = Math.min(Math.min(cur[j - 1] + 1, prev[j] + 1), prev[j - 1] + cost);
+                if (cur[j] < rowMin) rowMin = cur[j];
+            }
+            if (rowMin > cap) return cap + 1;
+            int[] swap = prev;
+            prev = cur;
+            cur = swap;
+        }
+        return prev[b.length()];
+    }
+
+    /**
+     * The text as a reader would compare it: lower case, the characters OCR confuses made the same on both
+     * sides, and no spaces or punctuation at all.
+     */
+    static String ocr(String s) {
+        if (s == null) return "";
+        String t = s.toLowerCase(Locale.US);
+        t = t.replace('l', 'i').replace('1', 'i').replace('|', 'i');
+        t = t.replace('0', 'o');
+        t = t.replace("rn", "m");
+        return t.replaceAll("[^a-z0-9]", "");
     }
 
     /**
