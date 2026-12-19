@@ -35,6 +35,7 @@ public final class Look {
 
         for (El e : s.els) {
             if (!e.visible) continue;
+            if (systemBar(e, s)) continue;                 // the clock and the network icon are not the app
             if (out.size() >= MAX) return out;
             String name = name(e);
             if (e.clickable && e.label().length() == 0 && !e.editable) {
@@ -45,13 +46,18 @@ public final class Look {
                 out.add(name + " is cut short by the app, which is a label a person cannot finish reading");
                 continue;
             }
-            if (e.label().length() > 0 && (e.r > s.width + 4 || e.b > s.height + 4)) {
-                out.add(name + " runs past the edge of the screen");
+            if (e.label().length() > 0 && (e.r > s.width + 6 || e.b > s.height + 6)) {
+                add(out, name + " runs past the edge of the screen");
                 continue;
             }
-            if (e.clickable && (e.r - e.l < 24 || e.b - e.t < 24)) {
-                out.add(name + " is only " + (e.r - e.l) + " by " + (e.b - e.t)
+            if (e.clickable && ((e.r - e.l < 24 && e.b - e.t < 120) || (e.b - e.t < 24 && e.r - e.l < 120))
+                    && e.r - e.l > 6 && e.b - e.t > 6) {
+                add(out, name + " is only " + (e.r - e.l) + " by " + (e.b - e.t)
                         + " pixels, which is too small to tap reliably");
+                continue;
+            }
+            if (e.label().indexOf('<') >= 0 && e.label().indexOf('>') > 0) {
+                add(out, name + " carries raw markup in its label, so a person reads the tags too");
                 continue;
             }
             if (!e.clickable && !e.editable && BUTTON_WORDS.matcher(e.label().trim()).find()) {
@@ -67,7 +73,7 @@ public final class Look {
                 if (overlap <= 0) continue;
                 long smaller = Math.min(area(a), area(b));
                 if (smaller > 0 && overlap * 2 >= smaller) {
-                    out.add(name(a) + " and " + name(b) + " sit on top of each other");
+                    add(out, name(a) + " and " + name(b) + " sit on top of each other");
                 }
             }
         }
@@ -79,7 +85,7 @@ public final class Look {
                 if (overlapArea(a, b) > 0) continue;                  // already reported as an overlap
                 int gap = verticalGap(a, b);
                 if (gap > 0 && gap < 6) {
-                    out.add(name(a) + " and " + name(b) + " are only " + gap + " pixels apart");
+                    add(out, name(a) + " and " + name(b) + " are only " + gap + " pixels apart");
                 }
             }
         }
@@ -90,7 +96,7 @@ public final class Look {
                 String a = clickable.get(i).label().trim().toLowerCase(Locale.US);
                 String b = clickable.get(j).label().trim().toLowerCase(Locale.US);
                 if (a.length() < 2 || !a.equals(b)) continue;
-                out.add("\"" + clickable.get(i).label() + "\" is on two different controls on this screen");
+                add(out, "\"" + clickable.get(i).label() + "\" is on two different controls on this screen");
             }
         }
 
@@ -99,15 +105,34 @@ public final class Look {
             int said = 0;
             for (Seen seen : picture) {
                 if (out.size() >= MAX || said >= 2) break;
+                if (seen.cy() < s.height * 0.055f || seen.cy() > s.height * 0.945f) continue;   // phone furniture
                 String words = seen.text.trim();
                 if (words.length() < 3 || words.split("\\s+").length < 2) continue;
                 if (inTree(s, words)) continue;
-                out.add("\"" + words + "\" is on the screen but not in the element tree, so a screen reader "
-                        + "misses it");
+                add(out, "\"" + words + "\" is on the screen but not in the element tree, so a screen "
+                        + "reader misses it");
                 said++;
             }
         }
         return out;
+    }
+
+    /** One line per distinct problem: the same sentence twice on one screen says nothing new. */
+    private static void add(List<String> out, String line) {
+        if (out.contains(line)) return;
+        out.add(line);
+    }
+
+    /**
+     * True for the phone's own furniture: the status bar at the top and the navigation bar at the bottom.
+     *
+     * The clock, the battery and the network icon are not the app's design, and reporting them buries the
+     * findings that are. Anything whose middle sits in those bands is left out of the look entirely.
+     */
+    static boolean systemBar(El e, Snapshot s) {
+        if (e == null || s == null) return false;
+        int cy = (e.t + e.b) / 2;
+        return cy < s.height * 0.055f || cy > s.height * 0.945f;
     }
 
     private static boolean inTree(Snapshot s, String words) {

@@ -155,6 +155,13 @@ public final class Tester {
      * A change inside the window restarts the clock.
      */
     public long stillBeforeFailMs = 10000;
+    /**
+     * A shorter change window for one action, when Mira is trying several points on the same row.
+     *
+     * An age row is reported in pieces and the pieces have to be tried in turn; waiting the full tap window for
+     * each one would spend half a minute on a single row. Zero means the normal window.
+     */
+    private long quickChangeMs = 0;
     public long stillMs = 400;
     public long launchSettleMs = 1200;
     public volatile boolean stopFlag = false;
@@ -175,6 +182,15 @@ public final class Tester {
     private int blockedTries = 0;
     /** The screen the gate last stepped aside on, so it says it once instead of on every read. */
     private String gateHeldOn = "";
+    /** The screen as it was last read, so a screen that animates is not mistaken for a new one. */
+    private Snapshot lastScreen;
+    /** Findings already reported in this run: one line per distinct problem, ever. */
+    private final java.util.Set<String> said = new java.util.HashSet<String>();
+    /** The shortest gap between two pictures of different screens, so an animating screen cannot eat the run. */
+    public long shotMinGapMs = 1200;
+    private long lastShotAt = 0;
+    /** The last picture kept, so a screen that is only animating points at the same picture. */
+    private String previousShot = "";
     private int relaunches = 0;
     private int noChoice = 0;
     private String here = "";
@@ -266,6 +282,11 @@ public final class Tester {
 
     private void capture(String label, boolean failed) {
         if (shotter == null || shotCount >= shotCap) return;
+        if (!failed && System.currentTimeMillis() - lastShotAt < shotMinGapMs) {
+            Log.add("shot: not taken for \"" + label + "\" - another picture was taken less than "
+                    + shotMinGapMs + " ms ago");
+            return;
+        }
         // A picture is a copy of whatever is on the phone. A login screen, a private chat or a system prompt
         // has no business being saved, so anything flagged as a wall, and anything that is not the app under
         // test, is never captured.
@@ -278,6 +299,7 @@ public final class Tester {
             if (name != null) {
                 shotNames.add(name);
                 shotCount++;
+                lastShotAt = System.currentTimeMillis();
             }
         } catch (Exception ignored) {
             // a picture is evidence, never a reason for a run to fail
@@ -399,7 +421,7 @@ public final class Tester {
      * A device log is the only evidence of what ran, and a log that looks like an older build cannot be told
      * from an older build. This line makes the next log say which code is live, instead of leaving it a guess.
      */
-    public static final String BUILD_MARKER = "gate=value-only place=anchor expect=picture edge=clamped look=per-screen wait=still";
+    public static final String BUILD_MARKER = "gate=value-only place=anchor expect=picture edge=clamped look=quiet age=row-parts wait=still";
 
     public void run(boolean fresh) {
         startedAt = System.currentTimeMillis();
@@ -535,16 +557,41 @@ public final class Tester {
                 remember(now);
                 lastScreenSafe = now.pkg != null && now.pkg.equals(targetPkg);
                 int before = map.nodes().size();
+                // A carousel, a ticking banner or a sliding card animates on its own, so every read looks a
+                // little different. Similarity, not equality: the same activity with almost the same words is
+                // the same screen, and it must not become a new node with its own picture and its own findings
+                // nine times over.
+                // A carousel, a ticking banner or a sliding card animates on its own, so every read looks a
+                // little different. Similarity, not equality: when a read is almost the same as the last one it
+                // gets no new picture and no new look, because nine pictures of one moving screen are nine times
+                // the cost and nine copies of the same finding. The map itself is untouched: the same rules as
+                // before decide what counts as a screen.
+                boolean sameAsLast = lastScreen != null && sameScreen(lastScreen, now);
+                lastScreen = now;
                 AppMap.Node node = map.observe(now);
                 if (node.gated != null && node.gated.length() > 0) lastScreenSafe = false;
-                if (map.nodes().size() > before) {
+                if (map.nodes().size() > before && sameAsLast) {
+                    Log.add("read: \"" + node.name() + "\" is the same screen as the last read, moving on its own, "
+                            + "so no new picture and no new look");
+                    node.shot = previousShot;
+                } else if (map.nodes().size() > before) {
                     // A screen Mira has not seen before: what looks wrong on it, measured from the tree and the
                     // picture's words, one line each. A clean screen says nothing.
                     java.util.List<String> found = Look.findings(now, pictureLines(now));
-                    node.findings.addAll(found);
-                    for (String line : found) Log.add("look: \"" + node.name() + "\": " + line);
+                    int freshLines = 0;
+                    for (String line : found) {
+                        if (!said.add(line)) continue;             // one line per distinct problem, ever
+                        node.findings.add(line);
+                        freshLines++;
+                        Log.add("look: \"" + node.name() + "\": " + line);
+                    }
+                    if (freshLines < found.size()) {
+                        Log.add("look: \"" + node.name() + "\": " + (found.size() - freshLines)
+                                + " finding(s) already reported on another screen, not repeated");
+                    }
                     capture(node.name(), false);
                     node.shot = shotNames.isEmpty() ? "" : shotNames.get(shotNames.size() - 1);
+                    previousShot = node.shot;
                 }
                 markOneWay(node);
                 here = node.fingerprint;
@@ -1038,6 +1085,38 @@ public final class Tester {
      * minors' bands stops the run with a finding instead of being answered as a child.
      */
     /**
+     * The distinct points on an age row, in the order a person would try them: the words themselves, the small
+     * circle at either end of the row (the radio), and only then the container that spans it.
+     */
+    private java.util.List<AppMap.Action> ageTries(AppMap.Node node, Snapshot now, AgeGate.Band band) {
+        java.util.List<AppMap.Action> out = new java.util.ArrayList<AppMap.Action>();
+        String words = band.words();
+        El label = AgeGate.labelFor(now, words);
+        if (label == null) label = AgeGate.rowLabelFor(now, band.control);
+        if (label != null) {
+            int cx = (label.l + label.r) / 2, cy = (label.t + label.b) / 2;
+            AppMap.Action point = AppMap.Action.at(cx, cy, words);
+            point.gen = now.gen;
+            out.add(point);
+            Log.add("gate: \"" + words + "\" is tried first at the words themselves, " + cx + "," + cy);
+        }
+        // The radio: a small clickable box whose middle sits on the row.
+        int cy = label != null ? (label.t + label.b) / 2 : (band.control.t + band.control.b) / 2;
+        for (El e : now.actionable()) {
+            if (e.index == band.control.index) continue;
+            int ec = (e.t + e.b) / 2;
+            if (ec < cy - 40 || ec > cy + 40) continue;
+            int w = e.r - e.l, h = e.b - e.t;
+            if (w > 120 || h > 120 || w < 8 || h < 8) continue;          // the circle, not the row behind it
+            Log.add("gate: the radio on the \"" + words + "\" row is the small control at " + ((e.l + e.r) / 2)
+                    + "," + ec + "; trying that next");
+            out.add(actionAt(node, e.index, "tap", "choosing an adult age band"));
+        }
+        out.add(actionAt(node, band.control.index, "tap", "choosing an adult age band"));
+        return out;
+    }
+
+    /**
      * The tap a person would make on an age row.
      *
      * A radio row is one target, but the tree often reports it as a label with an empty tap target beside it -
@@ -1103,28 +1182,33 @@ public final class Tester {
         }
         Log.add("gate: \"" + node.name() + "\" asks for an age band; choosing \"" + adult.words()
                 + "\" (an adult band) out of " + offered);
-        transition(node, ageTarget(node, now, adult), now);
-        AppMap.Edge taken = map.edges().isEmpty() ? null : map.edges().get(map.edges().size() - 1);
-        if (taken != null && "same".equals(taken.outcome) && !node.ageRetried) {
-            // Some apps put a decorative circle beside the row, and the circle is the thing that takes the tap.
-            // If the band's control did nothing, the other control on that row gets one try before the band is
-            // written off as untappable.
-            node.ageRetried = true;
-            El label = AgeGate.labelFor(now, adult.words());
-            if (label != null && label.actionable() && label.index != adult.control.index) {
-                Log.add("gate: \"" + adult.words() + "\" did not take from that control; tapping the label "
-                        + "itself, which is a control of its own");
-                transition(node, actionAt(node, label.index, "tap", "choosing an adult age band"), now);
-            } else {
-                for (El e : now.actionable()) {
-                    if (e.index == adult.control.index) continue;
-                    if (!adult.words().equals(Labels.nearbyText(now, e))) continue;
-                    Log.add("gate: \"" + adult.words() + "\" did not take from that control; trying the one on "
-                            + "the same row");
-                    transition(node, actionAt(node, e.index, "tap", "choosing an adult age band"), now);
-                    break;
-                }
+        // A radio row is reported in pieces: the words, a small circle at one end, and a container that spans
+        // the row. Any of them may be the thing that takes the tap, so each distinct point is tried in turn and
+        // the first one that changes the screen wins - rather than one attempt and a long wait on each.
+        node.ageRetried = true;
+        java.util.List<AppMap.Action> tries = ageTries(node, now, adult);
+        boolean taken = false;
+        for (AppMap.Action a : tries) {
+            quickChangeMs = Math.max(1200, Math.min(3000, stillMs * 3));
+            transition(node, a, now);
+            quickChangeMs = 0;
+            AppMap.Edge last = map.edges().isEmpty() ? null : map.edges().get(map.edges().size() - 1);
+            if (last != null && "moved".equals(last.outcome)) {
+                taken = true;
+                break;
             }
+            Snapshot after = ui.read();
+            if (!after.fingerprint().equals(now.fingerprint())) {
+                taken = true;
+                break;
+            }
+            now = after;
+        }
+        if (!taken) {
+            node.ageFinding = "\"" + adult.words() + "\" did not take a tap on any of its parts, so the band "
+                    + "was never chosen and any control that depends on it stays inactive";
+            Log.add("gate: no point on the \"" + adult.words() + "\" row changed the screen (" + tries.size()
+                    + " tried), so the band was not chosen and a control that depends on it will stay inactive");
         }
         // Only claim the choice when the band actually took the tap. A band that does nothing is a finding
         // about the screen, and saying "it selected 18-64" over a tap that changed nothing would be a lie.
@@ -1162,6 +1246,16 @@ public final class Tester {
      * names it.
      */
     private String nameStep(AppMap.Node node, Snapshot now) throws Exception {
+        if (strategy instanceof ScriptedStrategy
+                && ((ScriptedStrategy) strategy).nextTypedValue(now).length() > 0) {
+            // His sheet gives the value for a field on this screen. That beats the placeholder rule the same way
+            // it beats the login gate: nothing is invented, and overwriting what the sheet asked for is how a
+            // finding about his app got written that was caused by us.
+            Log.add("name: \"" + node.name() + "\" asks for a name, but the sheet supplies the value (\""
+                    + ((ScriptedStrategy) strategy).nextTypedValue(now) + "\"), so Mira leaves the field to it");
+            node.nameTyped = true;                 // the field belongs to his step, not to the placeholder rule
+            return "";
+        }
         if (node.nameTyped) return "";
         List<El> fields = now.fields();
         if (fields.size() != 1) return "";                 // a form with several fields is not an entry screen
@@ -1638,6 +1732,32 @@ public final class Tester {
         return s;
     }
 
+    /**
+     * True when two reads are the same screen: the same activity, and almost all the same words.
+     *
+     * A screen that animates changes a few words or a card as it slides, and treating each frame as a new screen
+     * spends the run's time, its memory and its picture budget on one page.
+     */
+    static boolean sameScreen(Snapshot a, Snapshot b) {
+        if (a == null || b == null) return false;
+        String pa = a.pkg == null ? "" : a.pkg, pb = b.pkg == null ? "" : b.pkg;
+        if (!pa.equals(pb)) return false;
+        String sa = a.screen == null ? "" : a.screen, sb = b.screen == null ? "" : b.screen;
+        if (!sa.equals(sb)) return false;
+        return overlap(a, b) >= 90;
+    }
+
+    /** How much of the two screens' words they share, as a percentage. */
+    static int overlap(Snapshot a, Snapshot b) {
+        java.util.Set<String> x = new java.util.HashSet<String>(a.texts());
+        java.util.Set<String> y = new java.util.HashSet<String>(b.texts());
+        if (x.isEmpty() && y.isEmpty()) return 100;
+        int shared = 0;
+        for (String w : x) if (y.contains(w)) shared++;
+        int all = x.size() + y.size() - shared;
+        return all == 0 ? 100 : (shared * 100) / all;
+    }
+
     /** True when the screen in front of Mira belongs to another app now. */
     private boolean leftApp(Snapshot s) {
         String pkg = s == null || s.pkg == null ? "" : s.pkg;
@@ -1725,6 +1845,7 @@ public final class Tester {
 
     /** How long a screen is given to change after an action: a tap needs longer than one of Mira's own scrolls. */
     private long changeWindow(AppMap.Action action) {
+        if (quickChangeMs > 0) return quickChangeMs;
         String kind = action == null || action.kind == null ? "tap" : action.kind;
         if ("scroll".equals(kind) || "totop".equals(kind) || "sideways".equals(kind)) {
             return Math.min(changeWaitMs, scrollChangeWaitMs);

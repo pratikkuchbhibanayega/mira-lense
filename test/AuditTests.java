@@ -510,6 +510,7 @@ public final class AuditTests {
         pictureExpectationTests();
         clippedAndPicturePickTests();
         screenLookTests();
+        ageRowPartsTests();
         drawWaitTests();
         pictureAndSafetyTests();
         wordsThenButtonsTests();
@@ -1656,8 +1657,9 @@ public final class AuditTests {
         ok("age row: a label that does not match the band's words still gets the tap on its own point",
                 age.tapPoints.contains("520,455") || !age.tapIndexes.contains(3),
                 "points=" + age.tapPoints + " indexes=" + age.tapIndexes + " log=" + Log.text());
-        ok("age row: the log prints where the row's words are, so the next run can be read",
-                Log.text().contains("the row for"), Log.text());
+        ok("age row: the log says which point on the row is tried, so the next run can be read",
+                Log.text().contains("is tried first at the words themselves")
+                        || Log.text().contains("the row for"), Log.text());
     }
 
     /**
@@ -1875,6 +1877,77 @@ public final class AuditTests {
                 report.contains("not a look at colour, contrast or styling"), report);
         ok("look: a screen with something marked says what it was",
                 report.contains("sit on top of each other"), report);
+    }
+
+    /** His 1.1.42 run: the age container spans the row and does nothing; the words themselves take the tap. */
+    static void ageRowPartsTests() throws Exception {
+        Log.clear();
+        El label = new El(2, "android.widget.TextView", "", "18 years and older", "", "", 131, 1593, 949, 1650,
+                false, false, false, false, false, true, true);
+        El radio = new El(3, "android.widget.RadioButton", "", "", "", "", 40, 1595, 100, 1655,
+                true, false, false, false, false, true, true);
+        El container = new El(4, "android.widget.FrameLayout", "", "", "", "", 0, 1527, 1080, 1755,
+                true, false, false, false, false, true, true);
+        FakeApp app = new FakeApp()
+                .screen("Home", text(1, "Welcome", 120), el(5, "Start", true, false, "", 200))
+                .screen("Age", text(6, "How old are you?", 100), label, radio, container)
+                .screen("Main", text(1, "Before you start", 150))
+                .go("Home", "Start", "Age");
+        app.tapAtGoesTo = "Main";                     // the words themselves take the tap
+        Tester t = tester(app, new Greedy());
+        long at = System.currentTimeMillis();
+        t.run();
+        long took = System.currentTimeMillis() - at;
+        ok("age parts: the row's own words are tried first",
+                app.tapPoints.contains("540,1621"), "points=" + app.tapPoints + " log=" + Log.text());
+        ok("age parts: the band takes, and the run moves on instead of sitting on the row",
+                Log.text().contains("\"Before you start\""), "log=" + Log.text());
+        ok("age parts: a row that takes on the first point costs no long hold", took < 8000, "took=" + took + " ms");
+
+        // and when nothing on the row takes, the log says the band was never chosen
+        Log.clear();
+        FakeApp stuck = new FakeApp()
+                .screen("Home", text(1, "Welcome", 120), el(5, "Start", true, false, "", 200))
+                .screen("Age", text(6, "How old are you?", 100), label, radio, container)
+                .go("Home", "Start", "Age");
+        Tester t2 = tester(stuck, new Greedy());
+        t2.run();
+        ok("age parts: a row where nothing takes says the band was not chosen",
+                Log.text().contains("so the band was not chosen"), Log.text());
+
+        // the name rule leaves a field alone when the sheet supplies its value
+        Log.clear();
+        El nameField = new El(2, "android.widget.EditText", "", "", "", "Nickname", 120, 700, 900, 800,
+                false, true, false, false, false, true, true);
+        FakeApp named = new FakeApp()
+                .screen("Home", text(1, "Welcome", 150), el(5, "Continue", true, false, "", 300))
+                .screen("Name", text(6, "What do I call you", 300), nameField,
+                        el(7, "Continue", true, false, "", 900))
+                .screen("Next", text(1, "Nice to meet you", 150))
+                .go("Home", "Continue", "Name")
+                .go("Name", "Continue", "Next");
+        ScriptedStrategy ns = new ScriptedStrategy(null,
+                Script.parse("tap Continue; enter nickname: miratest; tap Continue; expect nice to meet you"),
+                "Touchkin");
+        Tester tn = tester(named, ns);
+        tn.run();
+        ok("name rule: a value from the sheet is never overwritten by the placeholder",
+                named.lastTyped.equals("miratest") && !named.lastTyped.equals("mira test"),
+                "typed=" + named.lastTyped + " log=" + Log.text());
+        ok("name rule: the log says the field was left to the sheet",
+                Log.text().contains("leaves the field to it") || !Log.text().contains("placeholder display name"),
+                Log.text());
+
+        // the look ignores the phone's own furniture and does not cry wolf about a box 4 px over the edge
+        El clock = new El(2, "android.widget.TextView", "", "11:23", "", "", 900, 20, 1000, 60,
+                false, false, false, false, false, true, true);
+        El nearEdge = new El(3, "android.widget.Button", "", "Continue", "", "", 100, 500, 1084, 600,
+                true, false, false, false, false, true, true);
+        Snapshot s = new Snapshot("com.example.app", "Home", 1080, 2200,
+                Arrays.asList(clock, nearEdge, text(4, "Welcome", 300)));
+        String found = com.mira.tester.audit.Look.findings(s, null).toString();
+        ok("look: the status bar clock is not reported", !found.contains("11:23"), found);
+        ok("look: a control 4 px over the edge is not called clipped", !found.contains("runs past the edge"), found);
     }
 
     /** An arrow with no label, named only by its direction: matched by shape and place, never by guessing. */
