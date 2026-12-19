@@ -178,7 +178,18 @@ public final class ScriptedStrategy implements Strategy {
             Step s = Step.of(script.step(step));
             if (s.kind != Step.Kind.EXPECT) break;
             String onScreen = words(now);
-            if (Step.shows(onScreen, s.text)) {
+            boolean held = Step.shows(onScreen, s.text);
+            if (!held) {
+                // The words can be on the screen and not in the tree: a screen drawn in a way accessibility
+                // cannot see still has its text on it, and the picture reader already proved on his phone that
+                // it can read it. So an expectation falls back to the picture the same way a tap does.
+                String picture = pictureWords(now);
+                if (picture.length() > 0 && Step.shows(picture, s.text)) {
+                    Log.add("expect: \"" + s.text + "\" is not in the tree, but the picture shows it");
+                    held = true;
+                }
+            }
+            if (held) {
                 Log.add("script: step " + (step + 1) + " holds (\"" + s.raw + "\")");
                 markLine(step);
                 stepsDone++;
@@ -322,6 +333,45 @@ public final class ScriptedStrategy implements Strategy {
                     || Step.matches(e.desc, field) || Step.matches(e.hint, field)) return true;
         }
         return false;
+    }
+
+    /** What the picture of this screen said, read once per screen state. */
+    private String pictureFor = "";
+    private String pictureText = "";
+
+    /**
+     * The words a picture of this screen carries, read once for each screen state.
+     *
+     * Only used when the tree does not carry what an expectation asked for: the reader costs a few hundred
+     * milliseconds, and reading the same screen again for every check would spend a run's budget on it.
+     */
+    private String pictureWords(Snapshot now) {
+        if (eye == null || now == null) return "";
+        String key = now.fingerprint();
+        if (key.equals(pictureFor)) return pictureText;
+        pictureFor = key;
+        pictureText = "";
+        try {
+            java.util.List<Seen> seen = eye.look();
+            if (seen == null || seen.isEmpty()) {
+                Log.add("expect: the tree does not carry these words and the picture could not be read");
+                return "";
+            }
+            StringBuilder b = new StringBuilder();
+            for (Seen t : seen) b.append(t.text).append(' ');
+            pictureText = b.toString();
+            Log.add("expect: the tree does not carry these words, so Mira reads the screen: " + seen.size()
+                    + " lines of text" + (pictureText.length() > 0
+                    ? " (\"" + shortOf(pictureText.trim(), 90) + "\")" : ""));
+        } catch (Exception e) {
+            Log.add("expect: the screen could not be read as a picture (" + e.getMessage() + ")");
+        }
+        return pictureText;
+    }
+
+    private static String shortOf(String s, int n) {
+        if (s == null) return "";
+        return s.length() <= n ? s : s.substring(0, n - 1).trim() + "\u2026";
     }
 
     /** Every word on the screen, for an expectation to be checked against. */

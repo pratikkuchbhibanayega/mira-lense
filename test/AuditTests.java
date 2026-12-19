@@ -507,6 +507,7 @@ public final class AuditTests {
         sheetValueAndAgeTargetTests();
         gateLookaheadTests();
         spatialStepTests();
+        pictureExpectationTests();
         drawWaitTests();
         pictureAndSafetyTests();
         wordsThenButtonsTests();
@@ -1699,6 +1700,54 @@ public final class AuditTests {
         ok("spatial: a button below a field is found by place too",
                 form.tapIndexes.contains(3) && s2.failedStep.length() == 0,
                 "tapped " + form.tapIndexes + " failed=" + s2.failedStep + " log=" + Log.text());
+    }
+
+    /**
+     * His 1.1.40 run: ActivityAskName had one element in the tree and the words "What do I call you?" only in
+     * the picture. The tap path already reads the picture; the expectation check has to as well.
+     */
+    static void pictureExpectationTests() {
+        Log.clear();
+        FakeApp app = new FakeApp()
+                .screen("Home", text(1, "Welcome", 150), el(2, "Continue", true, false, "", 300))
+                .screen("Name", text(3, "ActivityAskName", 120))       // one element, none of the words
+                .go("Home", "Continue", "Name");
+        app.picture = Arrays.asList(
+                new com.mira.tester.audit.Seen("What do I call you?", 200, 600, 880, 660),
+                new com.mira.tester.audit.Seen("Nickname", 120, 780, 900, 840));
+        ScriptedStrategy s = new ScriptedStrategy(null,
+                Script.parse("tap Continue; expect What do I call you"), "Touchkin");
+        s.setEye(app.eye());
+        Tester t = tester(app, s);
+        t.stillBeforeFailMs = 3000;
+        long at = System.currentTimeMillis();
+        t.run();
+        long took = System.currentTimeMillis() - at;
+        ok("picture expect: an expectation the tree cannot carry is satisfied by the picture",
+                s.failedStep.length() == 0 && s.stepsDone == 2,
+                "failed=" + s.failedStep + " done=" + s.stepsDone + " end=" + t.endKind);
+        ok("picture expect: the log says the picture is where the words were found",
+                Log.text().contains("is not in the tree, but the picture shows it"), Log.text());
+        ok("picture expect: the picture answering costs no failure wait",
+                !Log.text().contains("hold:") && took < 3000, "took=" + took + " ms log=" + Log.text());
+        ok("picture expect: a question mark on the screen is not a mismatch",
+                com.mira.tester.audit.Step.shows("What do I call you?", "What do I call you"), null);
+
+        // and when the picture does not carry it either, the step still fails, with the wait
+        Log.clear();
+        FakeApp blind = new FakeApp()
+                .screen("Home", text(1, "Welcome", 150), el(2, "Continue", true, false, "", 300))
+                .screen("Name", text(3, "ActivityAskName", 120))
+                .go("Home", "Continue", "Name");
+        blind.picture = Arrays.asList(new com.mira.tester.audit.Seen("Nickname", 120, 780, 900, 840));
+        ScriptedStrategy s2 = new ScriptedStrategy(null,
+                Script.parse("tap Continue; expect What do I call you"), "Touchkin");
+        s2.setEye(blind.eye());
+        Tester t2 = tester(blind, s2);
+        t2.stillBeforeFailMs = 300;
+        t2.run();
+        ok("picture expect: words the picture does not show either still fail the step",
+                s2.anyFailed() && Log.text().contains("hold: no change for 300 ms"), Log.text());
     }
 
     /** An arrow with no label, named only by its direction: matched by shape and place, never by guessing. */
