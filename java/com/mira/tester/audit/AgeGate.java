@@ -70,6 +70,25 @@ public final class AgeGate {
         return best;
     }
 
+    /**
+     * True when the row is now marked as chosen: a checked or selected node on that line.
+     *
+     * A chosen card changes its colour and grows a tick, and neither of those is an element appearing - the same
+     * nodes are there, in the same places. The state is the evidence that the tap landed, and it is the only
+     * evidence the tree carries.
+     */
+    public static boolean rowChosen(Snapshot s, Band band) {
+        if (s == null || band == null || band.control == null) return false;
+        int top = band.control.t, bottom = band.control.b;
+        for (El e : s.els) {
+            if (!e.visible) continue;
+            int cy = (e.t + e.b) / 2;
+            if (cy < top || cy > bottom) continue;
+            if (e.checked || e.selected) return true;
+        }
+        return false;
+    }
+
     /** The tightest clickable box whose bounds contain the label's centre: the row the label sits on. */
     public static El boxAround(Snapshot s, El label) {
         if (s == null || label == null) return null;

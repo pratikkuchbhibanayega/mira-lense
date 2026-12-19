@@ -120,6 +120,7 @@ public final class AndroidAppUi implements AppUi {
                 El el = new El(index, cls, idOf(n), text, desc, hintOf(n), b[0], b[1], b[2], b[3],
                         clickable, editable, n.cls() != null && cls.toLowerCase(java.util.Locale.US)
                         .contains("scroll"), checkableOf(n), checkedOf(n), n.enabled(), visible);
+                el.selected = selectedOf(n);
                 out.add(el);
                 byIndex.put(index, n);
             }
@@ -153,6 +154,15 @@ public final class AndroidAppUi implements AppUi {
     private static boolean checkableOf(UiNode n) {
         try {
             return ((A11yNode) n).n.isCheckable();
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    /** A chosen card or row is "selected" rather than "checked" on many apps, and it looks identical otherwise. */
+    private static boolean selectedOf(UiNode n) {
+        try {
+            return ((A11yNode) n).n.isSelected();
         } catch (Exception e) {
             return false;
         }

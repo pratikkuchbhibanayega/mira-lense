@@ -26,6 +26,12 @@ public final class El {
      * anything older was read before the screen changed, and pressing it is how a tester taps the wrong thing.
      */
     public int gen = 0;
+    /**
+     * True when the node is selected. A radio card that gets chosen changes nothing about the element list - the
+     * same node, the same words, the same place - so without this a selection looks exactly like a tap that did
+     * nothing, which is how a chosen age band was reported as "did not move the screen".
+     */
+    public boolean selected = false;
 
     public El(int index, String cls, String id, String text, String desc, String hint,
               int l, int t, int r, int b, boolean clickable, boolean editable, boolean scrollable,

@@ -96,6 +96,14 @@ public final class AuditTests {
         String swapScreen = null;
         int swapReads = 0;
 
+        /** A tap whose only effect is the row becoming selected, as a chosen radio card does. */
+        final Map<String, Integer> selectsOnTap = new LinkedHashMap<String, Integer>();
+
+        FakeApp selects(String from, String label, int index) {
+            selectsOnTap.put(from + "|" + label, index);
+            return this;
+        }
+
         FakeApp swaps(String from, String label, El... els) {
             swapOnTap.put(from + "|" + label, new ArrayList<El>(Arrays.asList(els)));
             return this;
@@ -226,6 +234,10 @@ public final class AuditTests {
         public boolean tap(int index) {
             for (El e : screens.get(current)) {
                 if (e.index != index) continue;
+                Integer picks = selectsOnTap.get(current + "|" + e.label());
+                if (picks != null) {
+                    for (El row : screens.get(current)) if (row.index == picks) row.selected = true;
+                }
                 List<El> swap = swapOnTap.get(current + "|" + e.label());
                 if (swap != null) {
                     pendingSwap = swap;
@@ -511,6 +523,7 @@ public final class AuditTests {
         clippedAndPicturePickTests();
         screenLookTests();
         ageRowPartsTests();
+        selectionChangeTests();
         drawWaitTests();
         pictureAndSafetyTests();
         wordsThenButtonsTests();
@@ -1948,6 +1961,48 @@ public final class AuditTests {
         String found = com.mira.tester.audit.Look.findings(s, null).toString();
         ok("look: the status bar clock is not reported", !found.contains("11:23"), found);
         ok("look: a control 4 px over the edge is not called clipped", !found.contains("runs past the edge"), found);
+    }
+
+    /**
+     * His 1.1.43 run: the age card WAS chosen - his screenshot shows it blue with a tick - but the element list
+     * was identical before and after, so Mira called it a tap that did nothing and tried again.
+     */
+    static void selectionChangeTests() throws Exception {
+        Log.clear();
+        El card = new El(2, "android.widget.TextView", "", "18 years and older", "", "", 131, 1593, 949, 1650,
+                false, false, false, false, false, true, true);
+        El box = new El(3, "android.widget.FrameLayout", "", "", "", "", 0, 1527, 1080, 1755,
+                true, false, false, false, false, true, true);
+        FakeApp app = new FakeApp()
+                .screen("Home", text(1, "Welcome", 120), el(5, "Start", true, false, "", 200))
+                .screen("Age", text(6, "miratest, how old are you?", 100), card, box)
+                .screen("Main", text(1, "Before you start", 150))
+                .go("Home", "Start", "Age");
+        app.selects("Age", "", 3);                    // the container takes the tap, and only its state changes
+        app.tapAtGoesTo = "";                         // no navigation at all
+        Tester t = tester(app, new Greedy());
+        long at = System.currentTimeMillis();
+        t.run();
+        long took = System.currentTimeMillis() - at;
+        ok("selection: a chosen row counts as a change even though no element moved",
+                Log.text().contains("is now marked as chosen on the screen")
+                        || Log.text().contains("did not move the screen") == false,
+                Log.text());
+        ok("selection: the band is recorded as chosen", Log.text().contains("18 years and older")
+                && !Log.text().contains("so the band was not chosen"), Log.text());
+        ok("selection: it takes one tap, not two long holds", took < 8000, "took=" + took + " ms");
+
+        // the state is part of the screen's identity, so a selection alone is a change anywhere in the run
+        El plainBox = new El(3, "android.widget.FrameLayout", "", "", "", "", 0, 1527, 1080, 1755,
+                true, false, false, false, false, true, true);      // not the one the run already selected
+        Snapshot before = new Snapshot("com.example.app", "Age", 1080, 2200, Arrays.asList(card, plainBox));
+        El selectedBox = new El(3, "android.widget.FrameLayout", "", "", "", "", 0, 1527, 1080, 1755,
+                true, false, false, false, false, true, true);
+        selectedBox.selected = true;
+        Snapshot after = new Snapshot("com.example.app", "Age", 1080, 2200, Arrays.asList(card, selectedBox));
+        ok("selection: a selected node changes the screen's fingerprint",
+                !before.fingerprint().equals(after.fingerprint()),
+                before.fingerprint() + " vs " + after.fingerprint());
     }
 
     /** An arrow with no label, named only by its direction: matched by shape and place, never by guessing. */

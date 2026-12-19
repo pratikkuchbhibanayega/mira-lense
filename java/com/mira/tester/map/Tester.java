@@ -270,6 +270,15 @@ public final class Tester {
      * the screens with findings are kept first, because a picture of a clean screen is worth less than a picture
      * of a broken one.
      */
+    /** The words a picture of this screen carries, joined, or "" when there is no reader. Never a reason to fail. */
+    private String pictureText(Snapshot now) {
+        java.util.List<com.mira.tester.audit.Seen> seen = pictureLines(now);
+        if (seen == null || seen.isEmpty()) return "";
+        StringBuilder b = new StringBuilder();
+        for (com.mira.tester.audit.Seen s : seen) b.append(s.text).append(' ');
+        return b.toString().trim();
+    }
+
     /** The words a picture of this screen carries, or null when there is no reader. Never a reason to fail. */
     private java.util.List<com.mira.tester.audit.Seen> pictureLines(Snapshot now) {
         if (eye == null || now == null) return null;
@@ -421,7 +430,7 @@ public final class Tester {
      * A device log is the only evidence of what ran, and a log that looks like an older build cannot be told
      * from an older build. This line makes the next log say which code is live, instead of leaving it a guess.
      */
-    public static final String BUILD_MARKER = "gate=value-only place=anchor expect=picture edge=clamped look=quiet age=row-parts wait=still";
+    public static final String BUILD_MARKER = "gate=value-only place=anchor expect=picture edge=clamped look=quiet age=row-state wait=still";
 
     public void run(boolean fresh) {
         startedAt = System.currentTimeMillis();
@@ -1188,6 +1197,7 @@ public final class Tester {
         node.ageRetried = true;
         java.util.List<AppMap.Action> tries = ageTries(node, now, adult);
         boolean taken = false;
+        String picBefore = pictureText(now);
         for (AppMap.Action a : tries) {
             quickChangeMs = Math.max(1200, Math.min(3000, stillMs * 3));
             transition(node, a, now);
@@ -1199,6 +1209,23 @@ public final class Tester {
             }
             Snapshot after = ui.read();
             if (!after.fingerprint().equals(now.fingerprint())) {
+                taken = true;
+                break;
+            }
+            // The same nodes in the same places, but the row is now marked as chosen: a card that turned blue
+            // and grew a tick is a selection, and the state is what says so.
+            if (AgeGate.rowChosen(after, adult)) {
+                Log.add("gate: \"" + adult.words() + "\" is now marked as chosen on the screen, so the band "
+                        + "took even though no element was added or moved");
+                node.ageChosen = adult.words();
+                taken = true;
+                break;
+            }
+            String picAfter = pictureText(after);
+            if (picBefore.length() > 0 && picAfter.length() > 0 && !picAfter.equals(picBefore)) {
+                Log.add("gate: the words in the picture changed after tapping \"" + adult.words()
+                        + "\", so the band took");
+                node.ageChosen = adult.words();
                 taken = true;
                 break;
             }

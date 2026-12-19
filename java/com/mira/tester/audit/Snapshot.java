@@ -134,7 +134,8 @@ public final class Snapshot {
             b.append(ordinal++).append(':').append(e.cls).append(',').append(e.id).append(',')
                     .append(label).append(',')
                     .append(e.clickable ? 'c' : '-').append(e.editable ? 'e' : '-')
-                    .append(e.checked ? '+' : '-')
+                    .append(e.checked ? '+' : '-').append(e.selected ? 's' : '-')
+                    .append(e.enabled ? '.' : 'x')
                     .append(';');
         }
         return hash(b.toString());
