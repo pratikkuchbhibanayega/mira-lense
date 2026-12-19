@@ -172,6 +172,8 @@ public final class Tester {
 
     private int modelFailures = 0;
     private int blockedTries = 0;
+    /** The screen the gate last stepped aside on, so it says it once instead of on every read. */
+    private String gateHeldOn = "";
     private int relaunches = 0;
     private int noChoice = 0;
     private String here = "";
@@ -375,7 +377,7 @@ public final class Tester {
      * A device log is the only evidence of what ran, and a log that looks like an older build cannot be told
      * from an older build. This line makes the next log say which code is live, instead of leaving it a guess.
      */
-    public static final String BUILD_MARKER = "gate=lookahead age=row-label wait=still";
+    public static final String BUILD_MARKER = "gate=value-only place=anchor age=row-label wait=still";
 
     public void run(boolean fresh) {
         startedAt = System.currentTimeMillis();
@@ -526,13 +528,24 @@ public final class Tester {
                     continue;
                 }
                 String gate = LoginGate.detect(now);
-                if (gate.length() > 0 && strategy instanceof ScriptedStrategy
-                        && ((ScriptedStrategy) strategy).suppliesValueFor(now)) {
+                String sheetTypes = gate.length() > 0 && strategy instanceof ScriptedStrategy
+                        ? ((ScriptedStrategy) strategy).nextTypedValue(now) : "";
+                boolean valueInField = gate.length() > 0 && strategy instanceof ScriptedStrategy
+                        && ((ScriptedStrategy) strategy).valueAlreadyInField(now);
+                if (gate.length() > 0 && sheetTypes.length() > 0) {
                     // His sheet gave the value for this field. That is his own test data, not a credential Mira
                     // invented, so the gate steps aside for it and the step is carried out as written.
-                    Log.add("gate: \"" + node.name() + "\" shows " + gate + ", but the sheet supplies the value "
-                            + "for that field (\"" + ((ScriptedStrategy) strategy).supplyingStep()
-                            + "\"), so Mira types it instead of skipping the screen");
+                    Log.add("gate: \"" + node.name() + "\" shows " + gate + ", but the sheet types the value "
+                            + "into that field (\"" + sheetTypes + "\"), so Mira does that instead of skipping "
+                            + "the screen");
+                } else if (gate.length() > 0 && valueInField) {
+                    // The value is already in the field: the work this screen needed is done, so the gate says
+                    // so once and gets out of the way instead of stopping at the same wall on every read.
+                    if (!node.fingerprint.equals(gateHeldOn)) {
+                        gateHeldOn = node.fingerprint;
+                        Log.add("gate: \"" + node.name() + "\" shows " + gate + ", and the value the sheet gave "
+                                + "is already in that field, so Mira carries on with the next step");
+                    }
                 } else if (gate.length() > 0) {
                     node.gateAsked = true;
                     node.gated = gate;

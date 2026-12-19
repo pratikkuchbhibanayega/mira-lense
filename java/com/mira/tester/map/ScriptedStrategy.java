@@ -271,42 +271,22 @@ public final class ScriptedStrategy implements Strategy {
      * login gate exists to stop Mira making up a login or a code; when the sheet supplies one there is nothing
      * invented, so the gate steps aside and the value is typed.
      */
-    /** The line of the sheet that carries the value for this screen, for the log. */
-    public String supplyingStep() {
-        if (script == null) return "";
+    /**
+     * The line of his sheet that would type a value into a field on this screen, or "".
+     *
+     * Only a typing step counts. A check ("expect ccptest") is not a value, and neither is a tap - the gate
+     * steps aside for the value his sheet gives, and for nothing else.
+     */
+    public String nextTypedValue(Snapshot now) {
+        if (script == null || now == null) return "";
         for (int i = step; i < script.size() && i < step + 4; i++) {
             Step s = Step.of(script.step(i));
-            if (s.kind == Step.Kind.EXPECT) continue;
-            return s.kind == Step.Kind.TYPE && s.text.length() > 0 ? s.raw : currentStep();
+            if (s.kind == Step.Kind.EXPECT) continue;               // a check is never a value
+            if (s.kind != Step.Kind.TYPE || s.text.length() == 0) return "";
+            return fieldOnScreen(now, s.field) ? s.raw : "";
         }
-        return currentStep();
+        return "";
     }
-
-    public boolean suppliesValueFor(Snapshot now) {
-        if (script == null || step >= script.size() || now == null) return false;
-        // The line in front of Mira is usually the expectation for the screen it just reached - his sheet has a
-        // check after every step - and the typing step that carries the value is the next one. So the look is
-        // past the checks, to the next thing the sheet asks for.
-        for (int i = step; i < script.size() && i < step + 4; i++) {
-            Step s = Step.of(script.step(i));
-            if (s.kind == Step.Kind.EXPECT) continue;
-            if (s.kind == Step.Kind.TYPE && s.text.length() > 0 && fieldOnScreen(now, s.field)) return true;
-            break;                                  // the next action is not a typing step with a value
-        }
-        // The value may already be in the field. The step after typing is usually the button on that same
-        // screen ("Apply", "Continue"), and the gate must not skip the screen now that the sheet's own value is
-        // sitting in it.
-        if (lastValue.length() == 0) return false;
-        String want = lastValue.toLowerCase(java.util.Locale.US);
-        for (El e : now.els) {
-            if (!e.editable || !e.visible) continue;
-            if (e.text.toLowerCase(java.util.Locale.US).contains(want)) return true;
-        }
-        return false;
-    }
-
-    /** The last value his sheet gave that Mira typed, so the gate knows the field holds it. */
-    private String lastValue = "";
 
     /**
      * True when the typing step in front of Mira carries a value his sheet gave. Such a value is his own test
@@ -319,6 +299,20 @@ public final class ScriptedStrategy implements Strategy {
         return s.kind == Step.Kind.TYPE && s.text.length() > 0
                 && s.text.equals(text == null ? "" : text);
     }
+
+    /** True when the value his sheet gave is already sitting in a field on this screen. */
+    public boolean valueAlreadyInField(Snapshot now) {
+        if (now == null || lastValue.length() == 0) return false;
+        String want = lastValue.toLowerCase(java.util.Locale.US);
+        for (El e : now.els) {
+            if (!e.editable || !e.visible) continue;
+            if (e.text.toLowerCase(java.util.Locale.US).contains(want)) return true;
+        }
+        return false;
+    }
+
+    /** The last value his sheet gave that Mira typed, so the gate knows the field holds it. */
+    private String lastValue = "";
 
     /** True when a field the sheet names by these words is on the screen. */
     private static boolean fieldOnScreen(Snapshot now, String field) {
@@ -433,6 +427,10 @@ public final class ScriptedStrategy implements Strategy {
                 return tap(byName, now);
             }
         }
+        // A step that says where the thing is, rather than what it says: the anchor is found by name, then the
+        // control on that side of it. An icon button has no words at all, so this is the only way to reach it.
+        AppMap.Action byPlace = matchSpatial(now, s);
+        if (byPlace != null) return byPlace;
         AppMap.Action byShape = matchShape(now, s);
         if (byShape != null) {
             if (Gate.destructive(byShape.label)) {
@@ -468,6 +466,130 @@ public final class ScriptedStrategy implements Strategy {
      * same band, a floating action button in the bottom corner. Only when exactly one candidate fits: two
      * nameless icons in the same place is a guess, and a guess is worse than an honest failure.
      */
+    /** A step that points at something by where it sits: "the arrow at the right of the code field". */
+    static final class Where {
+        final String side;          // right, left, below, above, near
+        final String anchor;
+
+        Where(String side, String anchor) {
+            this.side = side;
+            this.anchor = anchor;
+        }
+    }
+
+    /** What a step says about where the thing is, relative to something else it names. */
+    static Where where(String raw) {
+        String t = raw == null ? "" : raw.toLowerCase(java.util.Locale.US).trim();
+        String[] phrases = {"to the right of", "at the right of", "on the right of", "right of",
+                "to the left of", "at the left of", "on the left of", "left of",
+                "below", "under", "beneath", "above", "over", "next to", "beside"};
+        String[] sides = {"right", "right", "right", "right", "left", "left", "left", "left",
+                "below", "below", "below", "above", "above", "near", "near"};
+        for (int i = 0; i < phrases.length; i++) {
+            int at = t.indexOf(phrases[i]);
+            if (at < 0) continue;
+            String anchor = t.substring(at + phrases[i].length()).trim();
+            if (anchor.length() == 0) continue;
+            return new Where(sides[i], anchor);
+        }
+        return null;
+    }
+
+    private static String sideWords(String side) {
+        if ("right".equals(side)) return "to the right of";
+        if ("left".equals(side)) return "to the left of";
+        if ("below".equals(side)) return "below";
+        if ("above".equals(side)) return "above";
+        return "next to";
+    }
+
+    /** The thing the step names as its anchor: the field or control those words describe. */
+    private El anchorFor(Snapshot now, String anchorWords) {
+        String words = anchorWords.replaceAll("(?i)\\b(field|box|input|text box|area|row)\\b", " ").trim();
+        El best = null;
+        for (El e : now.els) {
+            if (!e.visible || !e.enabled || !e.editable) continue;
+            if (Step.matches(e.label(), words) || Step.matches(e.hint, words) || Step.matches(e.desc, words)) {
+                if (best == null || area(e) > area(best)) best = e;
+            }
+        }
+        if (best != null) return best;
+        for (El e : now.els) {
+            if (!e.visible || e.label().length() == 0) continue;
+            if (Step.matches(e.label(), words)) {
+                if (best == null || area(e) > area(best)) best = e;
+            }
+        }
+        return best;
+    }
+
+    /**
+     * The control the step points at by place.
+     *
+     * An icon-only button has no words to match, and his sheet says where it is: "the arrow at the right of the
+     * code field". So the anchor is found first - the field the previous step typed into - and then the
+     * clickable thing on the named side of it, nearest first, that is not covered. The log says what it picked
+     * and where, so the choice can be checked against a screenshot.
+     */
+    private AppMap.Action matchSpatial(Snapshot now, Step s) {
+        Where w = where(s.raw);
+        if (w == null || now == null) return null;
+        El anchor = anchorFor(now, w.anchor);
+        if (anchor == null) {
+            Log.add("script: \"" + s.raw + "\" points at \"" + w.anchor + "\", and nothing on this screen "
+                    + "answers to that name, so there is no anchor to measure from");
+            return null;
+        }
+        int ay = (anchor.t + anchor.b) / 2;
+        El best = null;
+        long bestGap = Long.MAX_VALUE;
+        for (El e : now.els) {
+            if (!e.clickable || !e.visible || !e.enabled) continue;
+            if (e.index == anchor.index) continue;
+            int cy = (e.t + e.b) / 2;
+            boolean sameRow = cy >= anchor.t - 20 && cy <= anchor.b + 20;
+            long gap;
+            if ("right".equals(w.side)) {
+                if (!sameRow || e.l < anchor.r - 10) continue;
+                gap = Math.max(0, e.l - anchor.r);
+            } else if ("left".equals(w.side)) {
+                if (!sameRow || e.r > anchor.l + 10) continue;
+                gap = Math.max(0, anchor.l - e.r);
+            } else if ("below".equals(w.side)) {
+                if (e.t < anchor.b - 10) continue;
+                gap = Math.max(0, e.t - anchor.b);
+            } else if ("above".equals(w.side)) {
+                if (e.b > anchor.t + 10) continue;
+                gap = Math.max(0, anchor.t - e.b);
+            } else {
+                gap = Math.abs((e.l + e.r) / 2 - (anchor.l + anchor.r) / 2) + Math.abs(cy - ay);
+            }
+            if (Visual.check(e, now) != Visual.Problem.NONE) continue;
+            if (gap < bestGap || (gap == bestGap && best != null && area(e) > area(best))) {
+                bestGap = gap;
+                best = e;
+            }
+        }
+        if (best == null) {
+            Log.add("script: \"" + s.raw + "\" found \"" + anchor.label() + "\" but nothing that can be "
+                    + "pressed " + sideWords(w.side) + " it");
+            return null;
+        }
+        // A field's own label is what has been typed into it once it holds something, which says nothing about
+        // which field it is. Its hint is the name a person would use, so that is the name the log uses.
+        String anchorName = anchor.hint.length() > 0 ? anchor.hint
+                : anchor.desc.length() > 0 ? anchor.desc : anchor.label();
+        String what = best.label().length() == 0 ? "the unlabeled button" : "\"" + best.label() + "\"";
+        Log.add("script: step " + Steps.actionAt(script, step) + ": " + what + " " + sideWords(w.side) + " \""
+                + anchorName + "\" is at " + ((best.l + best.r) / 2) + "," + ((best.t + best.b) / 2)
+                + " - tapping it");
+        if (Gate.destructive(best.label())) {
+            fail(now, Gate.why(best.label()), false);
+            return null;
+        }
+        return tap(best, now);
+    }
+
     private AppMap.Action matchShape(Snapshot now, Step s) {
         Step.Shape shape = Step.shape(s.raw);
         if (shape == Step.Shape.NONE || now == null) return null;

@@ -506,6 +506,7 @@ public final class AuditTests {
         changeWaitTests();
         sheetValueAndAgeTargetTests();
         gateLookaheadTests();
+        spatialStepTests();
         drawWaitTests();
         pictureAndSafetyTests();
         wordsThenButtonsTests();
@@ -1516,7 +1517,7 @@ public final class AuditTests {
                 code.lastTyped.equals("ccptest") && code.types == 1,
                 "typed=" + code.lastTyped + " types=" + code.types + " log=" + Log.text());
         ok("sheet value: the gate says why it stepped aside",
-                Log.text().contains("the sheet supplies the value for that field"), Log.text());
+                Log.text().contains("the sheet types the value into that field"), Log.text());
         ok("sheet value: the step passes and the flow reaches the next screen",
                 sc.failedStep.length() == 0 && sc.stepsDone == 4,
                 "failed=" + sc.failedStep + " done=" + sc.stepsDone + " end=" + tc.endKind);
@@ -1588,12 +1589,19 @@ public final class AuditTests {
         Tester tc = tester(app, sc);
         tc.run();
         ok("lookahead: the gate looks past the expectation to the typing step behind it",
-                Log.text().contains("the sheet supplies the value for that field"),
+                Log.text().contains("the sheet types the value into that field"),
                 Log.text());
         ok("lookahead: his code is typed and the flow carries on past the code screen",
                 app.lastTyped.equals("ccptest") && sc.failedStep.length() == 0 && sc.stepsDone == 6,
                 "typed=" + app.lastTyped + " failed=" + sc.failedStep + " end=" + tc.endKind
                         + " screens=" + app.tapScreens);
+
+        ok("lookahead: a check line is never treated as a value the sheet supplied",
+                !Log.text().contains("expect ccptest\"), so Mira does that")
+                        && Log.text().contains("is already in that field"),
+                Log.text());
+        int said = Log.text().split("is already in that field", -1).length - 1;
+        ok("lookahead: the gate says it once on a screen, not on every read", said <= 1, "said " + said + " times");
 
         // and the gate still fires when the next thing the sheet asks for is a tap, not a value
         ScriptedStrategy plain = new ScriptedStrategy(null,
@@ -1637,6 +1645,60 @@ public final class AuditTests {
                 "points=" + age.tapPoints + " indexes=" + age.tapIndexes + " log=" + Log.text());
         ok("age row: the log prints where the row's words are, so the next run can be read",
                 Log.text().contains("the row for"), Log.text());
+    }
+
+    /**
+     * His sheet's step 5: "tap arrow at the right of the code field". The control is a round orange icon with no
+     * text at all, so there is nothing to match by words - the step says where it is, and that has to be enough.
+     */
+    static void spatialStepTests() throws Exception {
+        El codeField = new El(2, "android.widget.EditText", "", "", "", "Referral Code", 120, 780, 820, 900,
+                false, true, false, false, false, true, true);
+        El arrow = new El(3, "android.widget.ImageButton", "", "", "", "", 840, 800, 940, 890,
+                true, false, false, false, false, true, true);
+        El back = new El(4, "android.widget.ImageButton", "", "", "", "", 40, 120, 120, 210,
+                true, false, false, false, false, true, true);
+        FakeApp app = new FakeApp()
+                .screen("Home", text(1, "Welcome", 150), el(5, "Continue", true, false, "", 300))
+                .screen("Code", text(6, "Enter your referral code", 600), codeField, arrow, back)
+                .screen("Premium", text(1, "You have Wysa Premium", 150))
+                .go("Home", "Continue", "Code")
+                .goIndex("Code", 3, "Premium");
+        Log.clear();
+        ScriptedStrategy s = new ScriptedStrategy(null,
+                Script.parse("tap Continue; enter code: ccptest; tap arrow at the right of the code field; "
+                        + "expect You have Wysa Premium"), "Touchkin");
+        Tester t = tester(app, s);
+        t.run();
+        ok("spatial: the arrow to the right of the code field is the one tapped",
+                app.tapIndexes.contains(3) && !app.tapIndexes.contains(4),
+                "tapped " + app.tapIndexes + " log=" + Log.text());
+        ok("spatial: the log says what it picked and where it is",
+                Log.text().contains("to the right of \"Referral Code\" is at 890,845 - tapping it"), Log.text());
+        ok("spatial: the flow carries on past the arrow to the next screen",
+                s.failedStep.length() == 0 && s.stepsDone == 4,
+                "failed=" + s.failedStep + " done=" + s.stepsDone + " end=" + t.endKind);
+
+        // a step that says "below", on a form whose button is under the field
+        El field = new El(2, "android.widget.EditText", "", "", "", "Nickname", 120, 400, 900, 500,
+                false, true, false, false, false, true, true);
+        El under = new El(3, "android.widget.Button", "", "", "", "", 300, 540, 780, 640,
+                true, false, false, false, false, true, true);
+        FakeApp form = new FakeApp()
+                .screen("Home", text(1, "Welcome", 150), el(5, "Continue", true, false, "", 300))
+                .screen("Name", text(6, "What do I call you", 300), field, under)
+                .screen("Next", text(1, "Nice to meet you", 150))
+                .go("Home", "Continue", "Name")
+                .goIndex("Name", 3, "Next");
+        Log.clear();
+        ScriptedStrategy s2 = new ScriptedStrategy(null,
+                Script.parse("tap Continue; tap the button below the nickname field; expect nice to meet you"),
+                "Touchkin");
+        Tester t2 = tester(form, s2);
+        t2.run();
+        ok("spatial: a button below a field is found by place too",
+                form.tapIndexes.contains(3) && s2.failedStep.length() == 0,
+                "tapped " + form.tapIndexes + " failed=" + s2.failedStep + " log=" + Log.text());
     }
 
     /** An arrow with no label, named only by its direction: matched by shape and place, never by guessing. */
