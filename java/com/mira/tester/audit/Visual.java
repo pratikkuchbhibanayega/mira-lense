@@ -25,11 +25,15 @@ public final class Visual {
     public static Problem check(El target, Snapshot s) {
         if (target == null || s == null) return Problem.NONE;
         if (!target.visible) return Problem.OFF_SCREEN;
-        if (target.l < 0 || target.t < 0 || target.r > s.width || target.b > s.height) return Problem.CUT_OFF;
-        int w = target.r - target.l, h = target.b - target.t;
+        // Android reports a full-width button with bounds that run past the display edge, while every pixel a
+        // person needs to press is visible. So being clipped is not a reason to refuse: what matters is whether
+        // any of it is on the screen, and the tap is aimed at the middle of the part that is.
+        int[] vis = visibleRect(target, s);
+        if (vis == null) return Problem.OFF_SCREEN;
+        int w = vis[2] - vis[0], h = vis[3] - vis[1];
         if (w < 2 || h < 2) return Problem.OFF_SCREEN;
         if (w < 24 || h < 24) return Problem.TOO_SMALL;
-        int cx = (target.l + target.r) / 2, cy = (target.t + target.b) / 2;
+        int cx = (vis[0] + vis[2]) / 2, cy = (vis[1] + vis[3]) / 2;
         boolean passedTarget = false;
         long targetArea = (long) w * h;
         for (El e : s.els) {
@@ -47,6 +51,32 @@ public final class Visual {
             if (area * 2 >= targetArea) return Problem.COVERED;
         }
         return Problem.NONE;
+    }
+
+    /**
+     * The part of a control that is actually on the screen, as {left, top, right, bottom}, or null when none of
+     * it is. A control whose bounds run past the display edge still has a tappable middle inside it.
+     */
+    public static int[] visibleRect(El target, Snapshot s) {
+        if (target == null || s == null) return null;
+        int l = Math.max(0, target.l), t = Math.max(0, target.t);
+        int r = Math.min(s.width, target.r), b = Math.min(s.height, target.b);
+        if (r - l < 2 || b - t < 2) return null;
+        return new int[]{l, t, r, b};
+    }
+
+    /** True when only part of the control is on the screen, so a tap has to be aimed at the visible part. */
+    public static boolean clipped(El target, Snapshot s) {
+        if (target == null || s == null) return false;
+        int[] v = visibleRect(target, s);
+        return v != null && (v[0] != target.l || v[1] != target.t || v[2] != target.r || v[3] != target.b);
+    }
+
+    /** The middle of the visible part: where a finger would actually land. */
+    public static int[] tapPoint(El target, Snapshot s) {
+        int[] v = visibleRect(target, s);
+        if (v == null) return null;
+        return new int[]{(v[0] + v[2]) / 2, (v[1] + v[3]) / 2};
     }
 
     /** True when the control is usable as drawn. */

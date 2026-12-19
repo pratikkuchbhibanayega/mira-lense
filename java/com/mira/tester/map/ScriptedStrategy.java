@@ -164,6 +164,16 @@ public final class ScriptedStrategy implements Strategy {
     private static AppMap.Action tap(El e, Snapshot now) {
         AppMap.Action a = new AppMap.Action("tap", e.index, e.label(), "");
         a.gen = now == null ? 0 : now.gen;
+        if (now != null && Visual.clipped(e, now)) {
+            // A full-width button can report bounds past the display edge while all of it that matters is
+            // visible. The node is still clicked directly, and the log says where the visible part is, so a
+            // refusal is never what happens to a button a person can plainly see.
+            int[] p = Visual.tapPoint(e, now);
+            if (p != null) {
+                Log.add("script: \"" + e.label() + "\" runs past the edge of the display; its visible part is "
+                        + "tapped at " + p[0] + "," + p[1]);
+            }
+        }
         return a;
     }
 

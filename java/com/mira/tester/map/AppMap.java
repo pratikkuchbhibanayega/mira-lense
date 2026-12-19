@@ -172,6 +172,10 @@ public final class AppMap {
         public boolean nameTyped = false;
         public boolean nameAsked = false;
         public String nameUsed = "";
+        /** What looked wrong on this screen, one line each: measured from the tree, never guessed from pixels. */
+        public final java.util.List<String> findings = new java.util.ArrayList<String>();
+        /** The picture kept for this screen, by file name, when the run could take one. */
+        public String shot = "";
         /** The region each control came from, by action key. */
         public final LinkedHashMap<String, String> regions = new LinkedHashMap<String, String>();
         /** Every control key ever seen on this screen, so a count is a count and not the number of looks. */

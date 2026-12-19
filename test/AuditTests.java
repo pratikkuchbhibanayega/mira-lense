@@ -508,6 +508,8 @@ public final class AuditTests {
         gateLookaheadTests();
         spatialStepTests();
         pictureExpectationTests();
+        clippedAndPicturePickTests();
+        screenLookTests();
         drawWaitTests();
         pictureAndSafetyTests();
         wordsThenButtonsTests();
@@ -727,10 +729,18 @@ public final class AuditTests {
 
         El offEdge = new El(3, "android.widget.Button", "", "Continue", "", "", 900, 400, 1200, 500,
                 true, false, false, false, false, true, true);
-        ok("visual: a control that runs off the edge is caught",
+        // Android reports a full-width button with bounds past the display edge; every pixel a person needs is
+        // on the screen, so it is usable and the tap goes to the middle of the visible part.
+        ok("visual: a control reported past the display edge is usable, not refused",
                 com.mira.tester.audit.Visual.check(offEdge,
                         new Snapshot("com.example.app", "Home", 1080, 2200, Arrays.asList(offEdge)))
-                        == com.mira.tester.audit.Visual.Problem.CUT_OFF, null);
+                        == com.mira.tester.audit.Visual.Problem.NONE, null);
+        El noPart = new El(3, "android.widget.Button", "", "Continue", "", "", 1100, 400, 1400, 500,
+                true, false, false, false, false, true, true);
+        ok("visual: a control with no part on the screen is refused",
+                com.mira.tester.audit.Visual.check(noPart,
+                        new Snapshot("com.example.app", "Home", 1080, 2200, Arrays.asList(noPart)))
+                        == com.mira.tester.audit.Visual.Problem.OFF_SCREEN, null);
 
         El hidden = new El(4, "android.widget.Button", "", "Continue", "", "", 100, 400, 900, 500,
                 true, false, false, false, false, true, false);
@@ -759,15 +769,15 @@ public final class AuditTests {
                 com.mira.tester.audit.Visual.truncated(el(1, "A very long label that was cut\u2026",
                         false, false, "", 100)), null);
 
-        // a scripted step whose control is cut off fails by name, and nothing is tapped
+        // a scripted step whose control has no part on the screen fails by name, and nothing is tapped
         FakeApp clipped = new FakeApp().screen("Home", text(1, "Welcome", 150),
-                new El(2, "android.widget.Button", "", "Checkout", "", "", 900, 300, 1200, 400,
+                new El(2, "android.widget.Button", "", "Search", "", "", 1100, 300, 1400, 400,
                         true, false, false, false, false, true, true));
-        ScriptedStrategy cut = new ScriptedStrategy(null, Script.parse("tap Checkout"), "Example");
+        ScriptedStrategy cut = new ScriptedStrategy(null, Script.parse("tap Search"), "Example");
         Tester cutRun = tester(clipped, cut);
         cutRun.run();
-        ok("visual: a step whose control is off the edge fails and says so",
-                "tap Checkout".equals(cut.failedStep) && cutRun.endReason.contains("edge of the screen"),
+        ok("visual: a step whose control has no part on the screen fails and says so",
+                "tap Search".equals(cut.failedStep) && cutRun.endReason.contains("not on the screen"),
                 cutRun.endReason);
         ok("visual: nothing is tapped when the control cannot be used", clipped.tapScreens.isEmpty(),
                 "taps=" + clipped.tapScreens);
@@ -1118,12 +1128,14 @@ public final class AuditTests {
         twins.picture = Arrays.asList(
                 new com.mira.tester.audit.Seen("Enter code", 120, 900, 960, 1000),
                 new com.mira.tester.audit.Seen("Enter code", 120, 1200, 960, 1300));
+        twins.screen("Code", text(1, "Enter your code", 150)).tapAtGoesTo = "Code";
         ScriptedStrategy twin = new ScriptedStrategy(null, Script.parse("tap Enter code"), "Wysa");
         twin.setEye(twins.eye());
         Tester tt = tester(twins, twin);
         tt.run();
-        ok("picture: two matches are refused rather than guessed", twins.tapPoints.isEmpty()
-                && twin.anyFailed(), "points=" + twins.tapPoints);
+        ok("picture: two boxes with the same words take the lowest of the two, not a refusal",
+                twins.tapPoints.contains("540,1250") && !twin.anyFailed(),
+                "points=" + twins.tapPoints + " failed=" + twin.anyFailed() + " log=" + Log.text());
 
         // the tree wins: when a control matches, the picture is never asked
         FakeApp both = new FakeApp().screen("Home", text(1, "Welcome", 150),
@@ -1748,6 +1760,121 @@ public final class AuditTests {
         t2.run();
         ok("picture expect: words the picture does not show either still fail the step",
                 s2.anyFailed() && Log.text().contains("hold: no change for 300 ms"), Log.text());
+    }
+
+    /**
+     * His 1.1.41 run: I AGREE is a full-width outlined button, entirely visible on his screenshot, but Android
+     * reports bounds that run past the display edge - and the rule refused it. And the picture reader had the
+     * words but would not choose between them.
+     */
+    static void clippedAndPicturePickTests() {
+        // 1. a full-width button whose bounds run past the edge is still tappable
+        El wide = new El(2, "android.widget.Button", "", "I AGREE", "", "", 20, 2000, 1200, 2100,
+                true, false, false, false, false, true, true);
+        Snapshot snap = new Snapshot("com.example.app", "Consent", 1080, 2200, Arrays.asList(wide));
+        ok("clipped: a button reported past the display edge is usable",
+                com.mira.tester.audit.Visual.check(wide, snap) == com.mira.tester.audit.Visual.Problem.NONE,
+                String.valueOf(com.mira.tester.audit.Visual.check(wide, snap)));
+        ok("clipped: the tap point is the middle of the visible part",
+                com.mira.tester.audit.Visual.tapPoint(wide, snap)[0] == 550
+                        && com.mira.tester.audit.Visual.tapPoint(wide, snap)[1] == 2050,
+                Arrays.toString(com.mira.tester.audit.Visual.tapPoint(wide, snap)));
+        El gone = new El(3, "android.widget.Button", "", "NEXT", "", "", 1100, 2000, 1400, 2100,
+                true, false, false, false, false, true, true);
+        ok("clipped: a control with no part on the screen is still refused",
+                com.mira.tester.audit.Visual.check(gone, snap)
+                        == com.mira.tester.audit.Visual.Problem.OFF_SCREEN,
+                String.valueOf(com.mira.tester.audit.Visual.check(gone, snap)));
+
+        // and the step is carried out on that button
+        Log.clear();
+        FakeApp app = new FakeApp()
+                .screen("Home", text(1, "Welcome", 150), el(5, "Continue", true, false, "", 300))
+                .screen("Consent", text(6, "Consent", 100), wide)
+                .screen("Age", text(1, "How old are you?", 100))
+                .go("Home", "Continue", "Consent")
+                .goIndex("Consent", 2, "Age");
+        ScriptedStrategy s = new ScriptedStrategy(null,
+                Script.parse("tap Continue; tap I AGREE; expect how old are you"), "Touchkin");
+        Tester t = tester(app, s);
+        t.run();
+        ok("clipped: the step taps the full-width button instead of failing on it",
+                app.tapIndexes.contains(2) && s.failedStep.length() == 0,
+                "tapped " + app.tapIndexes + " failed=" + s.failedStep + " log=" + Log.text());
+        ok("clipped: the log says where the visible part was tapped",
+                Log.text().contains("runs past the edge of the display"), Log.text());
+
+        // 2. the picture: spaces dropped by the reader, and several boxes carrying the same words
+        java.util.List<com.mira.tester.audit.Seen> seen = Arrays.asList(
+                new com.mira.tester.audit.Seen("IAGREE", 20, 2000, 1200, 2100),
+                new com.mira.tester.audit.Seen("Consent", 60, 300, 400, 360));
+        com.mira.tester.audit.Seen hit = com.mira.tester.audit.Picture.find(seen, "I AGREE");
+        ok("picture: a reader that drops the space between words still matches",
+                hit != null && "IAGREE".equals(hit.text), hit == null ? "no match" : hit.text);
+
+        java.util.List<com.mira.tester.audit.Seen> two = Arrays.asList(
+                new com.mira.tester.audit.Seen("Continue", 60, 400, 400, 460),
+                new com.mira.tester.audit.Seen("Continue", 60, 2000, 1000, 2100));
+        com.mira.tester.audit.Seen picked = com.mira.tester.audit.Picture.find(two, "Continue");
+        ok("picture: two boxes with the same words is the biggest, lowest one, not a refusal",
+                picked != null && picked.t == 2000, picked == null ? "no match" : "at " + picked.t);
+    }
+
+    /** Every screen gets a picture and a measured list of what looks wrong on it, and the report carries both. */
+    static void screenLookTests() throws Exception {
+        El overlapA = new El(2, "android.widget.Button", "", "Continue", "", "", 100, 500, 900, 600,
+                true, false, false, false, false, true, true);
+        El overlapB = new El(3, "android.widget.Button", "", "Skip", "", "", 200, 520, 800, 620,
+                true, false, false, false, false, true, true);
+        El nameless = new El(4, "android.widget.ImageButton", "", "", "", "", 900, 900, 1000, 1000,
+                true, false, false, false, false, true, true);
+        El fakeButton = new El(5, "android.widget.TextView", "", "Submit", "", "", 100, 1200, 900, 1260,
+                false, false, false, false, false, true, true);
+        Snapshot s = new Snapshot("com.example.app", "Home", 1080, 2200,
+                Arrays.asList(text(1, "Welcome", 100), overlapA, overlapB, nameless, fakeButton));
+        java.util.List<String> found = com.mira.tester.audit.Look.findings(s, null);
+        String all = found.toString();
+        ok("look: two controls on top of each other are reported", all.contains("sit on top of each other"), all);
+        ok("look: a control with no words is reported", all.contains("has no words on it"), all);
+        ok("look: words that look like a button but cannot be pressed are reported",
+                all.contains("written like a button but cannot be pressed"), all);
+        ok("look: findings are one line each and capped", found.size() <= 6, found.size() + " lines");
+
+        // a clean screen says nothing
+        Snapshot clean = new Snapshot("com.example.app", "Clean", 1080, 2200,
+                Arrays.asList(text(1, "Welcome", 100), el(2, "Continue", true, false, "", 300)));
+        ok("look: a clean screen has nothing to say",
+                com.mira.tester.audit.Look.findings(clean, null).isEmpty(),
+                com.mira.tester.audit.Look.findings(clean, null).toString());
+
+        // the run attaches them to the screen, keeps a picture per screen, and the report carries both
+        Log.clear();
+        FakeApp app = new FakeApp()
+                .screen("Home", text(1, "Welcome", 100), overlapA, overlapB)
+                .screen("Second", text(1, "Second screen", 100));
+        app.go("Home", "Continue", "Second");
+        final java.util.List<String> shots = new ArrayList<String>();
+        ScriptedStrategy sc = new ScriptedStrategy(null, Script.parse("tap Continue"), "Example");
+        Tester t = tester(app, sc);
+        t.shotter = new Tester.Shotter() {
+            public String shot(String label, boolean failed) {
+                String name = (failed ? "fail-" : "pass-") + label.replaceAll("[^A-Za-z0-9]+", "_") + ".png";
+                shots.add(name);
+                return name;
+            }
+        };
+        t.run();
+        ok("look: each screen the run reaches gets a picture", shots.size() >= 2, "shots=" + shots);
+        ok("look: the picture name is kept on the screen it belongs to",
+                t.map.node(t.screenHere()) != null && t.map.node(t.screenHere()).shot.length() > 0,
+                t.map.node(t.screenHere()) == null ? "no node" : t.map.node(t.screenHere()).shot);
+        String report = MapReport.build(t, "Example", true, Script.parse("tap Continue"));
+        ok("look: the report lists each screen with its picture",
+                report.contains("## Each screen, with its picture") && report.contains("Picture: "), report);
+        ok("look: the report says plainly what it did not judge",
+                report.contains("not a look at colour, contrast or styling"), report);
+        ok("look: a screen with something marked says what it was",
+                report.contains("sit on top of each other"), report);
     }
 
     /** An arrow with no label, named only by its direction: matched by shape and place, never by guessing. */

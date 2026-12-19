@@ -649,6 +649,7 @@ public final class MapReport {
         b.append('\n');
 
         b.append(observed(t));
+        b.append(screens(t));
         b.append("## How it ended\n");
         b.append(t.endReason == null || t.endReason.length() == 0 ? "The run ended without a reason recorded."
                 : t.endReason).append("\n\n");
@@ -676,7 +677,41 @@ public final class MapReport {
         return b.toString();
     }
 
-    /** The failure recorded against a script line, or null. */
+    /**
+     * Each screen with its picture and what looked wrong on it.
+     *
+     * He asked for a screenshot of every screen with its inconsistencies marked, so every screen is listed, not
+     * only the broken ones - a clean screen is listed as clean rather than dropped. What the findings can be is
+     * stated once, plainly: this is the element tree, its geometry and the picture's words. It is not a look at
+     * colour, contrast or styling.
+     */
+    static String screens(Tester t) {
+        StringBuilder b = new StringBuilder();
+        if (t.map.nodes().isEmpty()) return "";
+        b.append("## Each screen, with its picture\n");
+        b.append("What is marked here is measured: the element tree, where things sit, and the words a picture of "
+                + "the screen carries. It is not a look at colour, contrast or styling - those need pixels and a "
+                + "different kind of check, so nothing here claims them.\n\n");
+        int flagged = 0;
+        for (AppMap.Node n : t.map.nodes()) {
+            boolean has = !n.findings.isEmpty();
+            if (has) flagged++;
+            b.append("### ").append(n.name()).append("\n");
+            b.append(n.shot == null || n.shot.length() == 0 ? "- No picture kept for this screen.\n"
+                    : "- Picture: " + n.shot + "\n");
+            if (!has) {
+                b.append("- Nothing measured as wrong on this screen.\n\n");
+                continue;
+            }
+            for (String line : n.findings) b.append("- ").append(line).append('\n');
+            b.append('\n');
+        }
+        b.append(flagged).append(flagged == 1 ? " screen has something marked on it" : " screens have something "
+                + "marked on them").append(" of ").append(t.map.nodes().size()).append(".\n\n");
+        return b.toString();
+    }
+
+    /** The failure recorded against a script line, or null. */    /** The failure recorded against a script line, or null. */
     private static ScriptedStrategy.Failure failureAt(java.util.List<ScriptedStrategy.Failure> fails, int line) {
         if (fails == null) return null;
         for (ScriptedStrategy.Failure f : fails) if (f.line == line) return f;

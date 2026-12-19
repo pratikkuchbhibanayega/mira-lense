@@ -415,6 +415,9 @@ public final class MiraRun {
             });
             final java.io.File runShots = Shots.newRunDir(ctx);
             final int[] shotNo = {0};
+            // The same reader, for the words a screen shows that the tree does not carry: the per-screen
+            // findings use it, so a label only the picture can see is still reported.
+            auditor.eye = aui.eye();
             auditor.shotter = new Tester.Shotter() {
                 public String shot(String label, boolean failed) {
                     android.graphics.Bitmap bmp = aui.screenshot();

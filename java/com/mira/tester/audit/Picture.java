@@ -32,7 +32,10 @@ public final class Picture {
         if (seen == null || seen.isEmpty() || wanted == null) return null;
         String want = normal(wanted);
         if (want.length() < 2) return null;
+        // Three strengths, strongest first: the same words, the same words with the spaces gone (a button read
+        // as "IAGREE" is the same button as "I AGREE"), and one set of words inside the other.
         List<Seen> exact = new ArrayList<Seen>();
+        List<Seen> squashed = new ArrayList<Seen>();
         List<Seen> loose = new ArrayList<Seen>();
         for (Seen s : seen) {
             if (!shortLabel(s.text)) continue;
@@ -42,12 +45,39 @@ public final class Picture {
                 exact.add(s);
                 continue;
             }
+            if (squash(have).equals(squash(want))) {
+                squashed.add(s);
+                continue;
+            }
             if (covers(have, want) || covers(want, have)) loose.add(s);
         }
-        if (exact.size() == 1) return exact.get(0);
-        if (exact.size() > 1) return null;               // the same words twice: no way to choose
-        if (loose.size() == 1) return loose.get(0);
-        return null;
+        Seen best = pick(exact);
+        if (best == null) best = pick(squashed);
+        if (best == null) best = pick(loose);
+        return best;
+    }
+
+    /**
+     * The box to use when several carry the words: the biggest one, and between two the same size the lowest on
+     * the screen, because a button sits under its heading rather than over it. Refusing here is worse than a
+     * slightly imperfect tap when the words are plainly on the screen.
+     */
+    private static Seen pick(List<Seen> hits) {
+        Seen best = null;
+        for (Seen s : hits) {
+            if (best == null) {
+                best = s;
+                continue;
+            }
+            long a = (long) s.w() * s.h(), b = (long) best.w() * best.h();
+            if (a > b || (a == b && s.t > best.t)) best = s;
+        }
+        return best;
+    }
+
+    /** The text with every space removed, so a reader that drops the gaps still matches. */
+    private static String squash(String s) {
+        return s == null ? "" : s.replace(" ", "");
     }
 
     /** True when every word of the shorter text is in the longer one. */

@@ -6,6 +6,7 @@ import com.mira.tester.audit.El;
 import com.mira.tester.audit.Labels;
 import com.mira.tester.audit.Unlock;
 import com.mira.tester.audit.Judge;
+import com.mira.tester.audit.Look;
 import com.mira.tester.audit.Snapshot;
 import com.mira.tester.audit.SystemDialog;
 import com.mira.tester.audit.LoginGate;
@@ -231,6 +232,10 @@ public final class Tester {
     }
 
     public Shotter shotter;
+    /** How many pictures a run may keep. Findings are kept before clean screens when the cap is reached. */
+    public int shotCap = 40;
+    /** The picture reader, for the words a screen shows that the tree does not carry. */
+    public com.mira.tester.audit.Eye eye;
     private final java.util.List<String> shotNames = new java.util.ArrayList<String>();
     private int shotCount = 0;
 
@@ -242,8 +247,25 @@ public final class Tester {
     /** False while the screen in front is not the app's, or is a wall Mira has flagged. */
     private boolean lastScreenSafe = true;
 
+    /**
+     * Every screen Mira lands on gets a picture, one per distinct screen state, up to a cap.
+     *
+     * A ten minute explore run can pass dozens of screens and a phone is not a server: the set is capped, and
+     * the screens with findings are kept first, because a picture of a clean screen is worth less than a picture
+     * of a broken one.
+     */
+    /** The words a picture of this screen carries, or null when there is no reader. Never a reason to fail. */
+    private java.util.List<com.mira.tester.audit.Seen> pictureLines(Snapshot now) {
+        if (eye == null || now == null) return null;
+        try {
+            return eye.look();
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
     private void capture(String label, boolean failed) {
-        if (shotter == null || shotCount >= 12) return;
+        if (shotter == null || shotCount >= shotCap) return;
         // A picture is a copy of whatever is on the phone. A login screen, a private chat or a system prompt
         // has no business being saved, so anything flagged as a wall, and anything that is not the app under
         // test, is never captured.
@@ -377,7 +399,7 @@ public final class Tester {
      * A device log is the only evidence of what ran, and a log that looks like an older build cannot be told
      * from an older build. This line makes the next log say which code is live, instead of leaving it a guess.
      */
-    public static final String BUILD_MARKER = "gate=value-only place=anchor expect=picture age=row-label wait=still";
+    public static final String BUILD_MARKER = "gate=value-only place=anchor expect=picture edge=clamped look=per-screen wait=still";
 
     public void run(boolean fresh) {
         startedAt = System.currentTimeMillis();
@@ -515,7 +537,15 @@ public final class Tester {
                 int before = map.nodes().size();
                 AppMap.Node node = map.observe(now);
                 if (node.gated != null && node.gated.length() > 0) lastScreenSafe = false;
-                if (map.nodes().size() > before) capture(node.name(), false);
+                if (map.nodes().size() > before) {
+                    // A screen Mira has not seen before: what looks wrong on it, measured from the tree and the
+                    // picture's words, one line each. A clean screen says nothing.
+                    java.util.List<String> found = Look.findings(now, pictureLines(now));
+                    node.findings.addAll(found);
+                    for (String line : found) Log.add("look: \"" + node.name() + "\": " + line);
+                    capture(node.name(), false);
+                    node.shot = shotNames.isEmpty() ? "" : shotNames.get(shotNames.size() - 1);
+                }
                 markOneWay(node);
                 here = node.fingerprint;
                 if (isLegal(now)) {
