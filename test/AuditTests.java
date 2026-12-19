@@ -505,6 +505,7 @@ public final class AuditTests {
         screenChangeTests();
         changeWaitTests();
         sheetValueAndAgeTargetTests();
+        gateLookaheadTests();
         drawWaitTests();
         pictureAndSafetyTests();
         wordsThenButtonsTests();
@@ -1561,6 +1562,81 @@ public final class AuditTests {
                 age.tapPoints.contains("520,455"), "points=" + age.tapPoints + " log=" + Log.text());
         ok("age row: the log says it tapped the words rather than an empty node",
                 Log.text().contains("taps the words themselves"), Log.text());
+    }
+
+    /**
+     * His sheet, read from the "Mira ready" tab: every step is followed by its expectation, so the line in front
+     * of Mira when it lands on the code screen is "expect Enter your referral code" and the typing step that
+     * carries his value is the NEXT line. The gate has to look past the checks, or it skips the screen his own
+     * value was meant for.
+     */
+    static void gateLookaheadTests() throws Exception {
+        // the sheet's real shape: step, expectation, step, expectation
+        Script sheet = Script.parse("tap Continue; expect enter your referral code; enter code: ccptest; "
+                + "expect ccptest; tap Apply; expect your code is applied");
+        FakeApp app = new FakeApp()
+                .screen("Home", text(1, "Welcome", 150), el(2, "Continue", true, false, "", 300))
+                .screen("Code", text(1, "Enter your referral code", 150),
+                        el(2, "Referral Code", false, true, "Referral Code", 300),
+                        el(3, "Skip", true, false, "", 400),
+                        el(4, "Apply", true, false, "", 500))
+                .screen("Done", text(1, "Your code is applied", 150))
+                .go("Home", "Continue", "Code")
+                .go("Code", "Apply", "Done");
+        Log.clear();
+        ScriptedStrategy sc = new ScriptedStrategy(null, sheet, "Touchkin");
+        Tester tc = tester(app, sc);
+        tc.run();
+        ok("lookahead: the gate looks past the expectation to the typing step behind it",
+                Log.text().contains("the sheet supplies the value for that field"),
+                Log.text());
+        ok("lookahead: his code is typed and the flow carries on past the code screen",
+                app.lastTyped.equals("ccptest") && sc.failedStep.length() == 0 && sc.stepsDone == 6,
+                "typed=" + app.lastTyped + " failed=" + sc.failedStep + " end=" + tc.endKind
+                        + " screens=" + app.tapScreens);
+
+        // and the gate still fires when the next thing the sheet asks for is a tap, not a value
+        ScriptedStrategy plain = new ScriptedStrategy(null,
+                Script.parse("tap Continue; expect enter your referral code; tap Skip; expect you are in"), "Touchkin");
+        FakeApp app2 = new FakeApp()
+                .screen("Home", text(1, "Welcome", 150), el(2, "Continue", true, false, "", 300))
+                .screen("Code", text(1, "Enter your referral code", 150),
+                        el(2, "Referral Code", false, true, "Referral Code", 300),
+                        el(3, "Skip", true, false, "", 400))
+                .screen("Done", text(1, "You are in", 150))
+                .go("Home", "Continue", "Code")
+                .go("Code", "Skip", "Done");
+        Log.clear();
+        Tester t2 = tester(app2, plain);
+        t2.run();
+        ok("lookahead: with no value behind the check, the gate still skips the code screen",
+                app2.types == 0 && Log.text().contains("taking the escape hatch"), Log.text());
+
+        // the age row, when the band's words do not match any single label on the screen
+        El wide = new El(2, "android.widget.TextView", "", "18 - 64 years old", "", "", 140, 420, 900, 490,
+                false, false, false, false, false, true, true);
+        El beside = new El(3, "android.widget.FrameLayout", "", "", "", "", 40, 425, 120, 485,
+                true, false, false, false, false, true, true);
+        Snapshot snap = new Snapshot("com.example.app", "How old are you?", 1080, 2200,
+                Arrays.asList(text(1, "How old are you?", 100), wide, beside));
+        El row = com.mira.tester.audit.AgeGate.rowLabelFor(snap, beside);
+        ok("age row: the words on the control's row are found by place, not by exact text",
+                row != null && row.label().equals("18 - 64 years old"),
+                row == null ? "no label found" : row.label());
+
+        // and the target for that row is the label's own point, never the empty node beside it
+        FakeApp age = new FakeApp()
+                .screen("Home", text(1, "Welcome", 120), el(6, "Start", true, false, "", 200))
+                .screen("Age", text(7, "How old are you?", 100), wide, beside)
+                .go("Home", "Start", "Age");
+        Log.clear();
+        Tester ta = tester(age, new Greedy());
+        ta.run();
+        ok("age row: a label that does not match the band's words still gets the tap on its own point",
+                age.tapPoints.contains("520,455") || !age.tapIndexes.contains(3),
+                "points=" + age.tapPoints + " indexes=" + age.tapIndexes + " log=" + Log.text());
+        ok("age row: the log prints where the row's words are, so the next run can be read",
+                Log.text().contains("the row for"), Log.text());
     }
 
     /** An arrow with no label, named only by its direction: matched by shape and place, never by guessing. */

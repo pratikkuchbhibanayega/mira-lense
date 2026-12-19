@@ -49,6 +49,27 @@ public final class AgeGate {
         return best;
     }
 
+    /**
+     * The words on the same row as this control, found by place rather than by exact text.
+     *
+     * A row's label is not always the same string the band was read from - it can be split across nodes, spaced
+     * differently, or read as a concatenation of two of them. The row itself is the reliable thing: whatever
+     * words sit on that line are the words a person reads beside the control.
+     */
+    public static El rowLabelFor(Snapshot s, El control) {
+        if (s == null || control == null) return null;
+        int cy = (control.t + control.b) / 2;
+        El best = null;
+        for (El e : s.els) {
+            if (!e.visible || e.editable) continue;
+            if (e.label().length() == 0) continue;
+            if (e == control) continue;
+            if (cy < e.t || cy > e.b) continue;                 // not on this row
+            if (best == null || e.l < best.l) best = e;         // the leftmost words on the row
+        }
+        return best;
+    }
+
     /** The tightest clickable box whose bounds contain the label's centre: the row the label sits on. */
     public static El boxAround(Snapshot s, El label) {
         if (s == null || label == null) return null;

@@ -369,9 +369,18 @@ public final class Tester {
         say("Needs you: " + reason);
     }
 
+    /**
+     * Which behaviour this build carries, printed once per run.
+     *
+     * A device log is the only evidence of what ran, and a log that looks like an older build cannot be told
+     * from an older build. This line makes the next log say which code is live, instead of leaving it a guess.
+     */
+    public static final String BUILD_MARKER = "gate=lookahead age=row-label wait=still";
+
     public void run(boolean fresh) {
         startedAt = System.currentTimeMillis();
         stopFlag = false;
+        Log.add("run: this build is " + BUILD_MARKER);
         try {
             if (fresh) {
                 if (!ui.launch(targetPkg)) {
@@ -522,7 +531,7 @@ public final class Tester {
                     // His sheet gave the value for this field. That is his own test data, not a credential Mira
                     // invented, so the gate steps aside for it and the step is carried out as written.
                     Log.add("gate: \"" + node.name() + "\" shows " + gate + ", but the sheet supplies the value "
-                            + "for that field (\"" + ((ScriptedStrategy) strategy).currentStep()
+                            + "for that field (\"" + ((ScriptedStrategy) strategy).supplyingStep()
                             + "\"), so Mira types it instead of skipping the screen");
                 } else if (gate.length() > 0) {
                     node.gateAsked = true;
@@ -995,8 +1004,15 @@ public final class Tester {
      */
     private AppMap.Action ageTarget(AppMap.Node node, Snapshot now, AgeGate.Band band) {
         String words = band.words();
-        El label = AgeGate.labelFor(now, words);
         El control = band.control;
+        El label = AgeGate.labelFor(now, words);
+        if (label == null) label = AgeGate.rowLabelFor(now, control);   // the words on that row, by place
+        if (label != null) {
+            Log.add("age: the row for \"" + words + "\" reads \"" + label.label() + "\" at " + label.l + ","
+                    + label.t + "-" + label.r + "," + label.b + "; the control Mira found is "
+                    + (control.label().length() == 0 ? "an empty node" : "\"" + control.label() + "\"")
+                    + " at " + control.l + "," + control.t + "-" + control.r + "," + control.b);
+        }
         if (label != null && !control.label().equals(words)) {
             if (label.actionable()) {
                 Log.add("gate: \"" + words + "\" is its own control, so Mira taps the label, not the empty node "
@@ -1005,7 +1021,7 @@ public final class Tester {
             }
             El box = AgeGate.boxAround(now, label);
             if (box != null && box.index != control.index) {
-                Log.add("gate: \"" + words + "\" is tapped on the row that holds it");
+                Log.add("gate: \"" + words + "\" is tapped on the row that holds it (control " + box.index + ")");
                 return actionAt(node, box.index, "tap", "choosing an adult age band");
             }
             if (box == null) {

@@ -271,15 +271,27 @@ public final class ScriptedStrategy implements Strategy {
      * login gate exists to stop Mira making up a login or a code; when the sheet supplies one there is nothing
      * invented, so the gate steps aside and the value is typed.
      */
+    /** The line of the sheet that carries the value for this screen, for the log. */
+    public String supplyingStep() {
+        if (script == null) return "";
+        for (int i = step; i < script.size() && i < step + 4; i++) {
+            Step s = Step.of(script.step(i));
+            if (s.kind == Step.Kind.EXPECT) continue;
+            return s.kind == Step.Kind.TYPE && s.text.length() > 0 ? s.raw : currentStep();
+        }
+        return currentStep();
+    }
+
     public boolean suppliesValueFor(Snapshot now) {
         if (script == null || step >= script.size() || now == null) return false;
-        Step s = Step.of(script.step(step));
-        if (s.kind == Step.Kind.TYPE && s.text.length() > 0) {
-            for (El e : now.els) {
-                if (!e.editable || !e.visible || !e.enabled) continue;
-                if (Step.matches(e.label(), s.field) || Step.matches(e.text, s.field)
-                        || Step.matches(e.desc, s.field) || Step.matches(e.hint, s.field)) return true;
-            }
+        // The line in front of Mira is usually the expectation for the screen it just reached - his sheet has a
+        // check after every step - and the typing step that carries the value is the next one. So the look is
+        // past the checks, to the next thing the sheet asks for.
+        for (int i = step; i < script.size() && i < step + 4; i++) {
+            Step s = Step.of(script.step(i));
+            if (s.kind == Step.Kind.EXPECT) continue;
+            if (s.kind == Step.Kind.TYPE && s.text.length() > 0 && fieldOnScreen(now, s.field)) return true;
+            break;                                  // the next action is not a typing step with a value
         }
         // The value may already be in the field. The step after typing is usually the button on that same
         // screen ("Apply", "Continue"), and the gate must not skip the screen now that the sheet's own value is
@@ -306,6 +318,16 @@ public final class ScriptedStrategy implements Strategy {
         Step s = Step.of(script.step(step));
         return s.kind == Step.Kind.TYPE && s.text.length() > 0
                 && s.text.equals(text == null ? "" : text);
+    }
+
+    /** True when a field the sheet names by these words is on the screen. */
+    private static boolean fieldOnScreen(Snapshot now, String field) {
+        for (El e : now.els) {
+            if (!e.editable || !e.visible || !e.enabled) continue;
+            if (Step.matches(e.label(), field) || Step.matches(e.text, field)
+                    || Step.matches(e.desc, field) || Step.matches(e.hint, field)) return true;
+        }
+        return false;
     }
 
     /** Every word on the screen, for an expectation to be checked against. */
