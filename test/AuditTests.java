@@ -548,6 +548,7 @@ public final class AuditTests {
         pixelSelectionTests();
         ocrToleranceTests();
         gateConsumesStepTests();
+        modelBudgetTests();
         drawWaitTests();
         pictureAndSafetyTests();
         wordsThenButtonsTests();
@@ -2167,6 +2168,40 @@ public final class AuditTests {
         ts.run();
         ok("slide: a coordinate tap is aimed at the place the picture gives now",
                 slide.tapPoints.contains("530,2140"), "points=" + slide.tapPoints);
+    }
+
+    /** A busy provider must not spend the run asleep: one or two tries, then the local path. */
+    static void modelBudgetTests() throws Exception {
+        com.mira.tester.core.ModelBudget b = new com.mira.tester.core.ModelBudget();
+        ok("budget: a fresh budget has room", !b.exhausted() && b.spentMs() == 0, b.spentMs() + " ms");
+        ok("budget: one wait is never longer than a few seconds", b.clip(14 * 60 * 1000L) <= 5000, null);
+        b.spend(30000);
+        ok("budget: thirty seconds of waiting is not the end of the run", !b.exhausted(), b.spentMs() + " ms");
+        b.spend(30000);
+        ok("budget: a minute of waiting is the end of it", b.exhausted(), b.spentMs() + " ms");
+        ok("budget: once spent, no further wait is allowed", !b.spend(1000), null);
+        b.reset();
+        ok("budget: a new run starts with a full budget", !b.exhausted() && b.spentMs() == 0, null);
+
+        // the report says the model was not used, so nobody reads a model-free run as a judged one
+        Log.clear();
+        com.mira.tester.app.HttpLlm.gaveUp = true;
+        FakeApp app = new FakeApp().screen("Home", text(1, "Welcome", 150), el(2, "Continue", true, false, "", 300))
+                .screen("Second", text(1, "Second screen", 150))
+                .go("Home", "Continue", "Second");
+        ScriptedStrategy s = new ScriptedStrategy(null, Script.parse("tap Continue; expect second screen"), "App");
+        Tester t = tester(app, s);
+        t.run();
+        ok("budget: a scripted run needs no model at all",
+                s.failedStep.length() == 0 && s.stepsDone == 2,
+                "failed=" + s.failedStep + " done=" + s.stepsDone);
+        String report = MapReport.build(t, "App", true, Script.parse("tap Continue; expect second screen"));
+        ok("budget: the report says the model was not used",
+                report.contains("The model was not used for the whole run"), report);
+        com.mira.tester.app.HttpLlm.gaveUp = false;
+        String clean = MapReport.build(t, "App", true, Script.parse("tap Continue; expect second screen"));
+        ok("budget: a normal run's report says nothing about it",
+                !clean.contains("The model was not used"), clean);
     }
 
     /** An arrow with no label, named only by its direction: matched by shape and place, never by guessing. */

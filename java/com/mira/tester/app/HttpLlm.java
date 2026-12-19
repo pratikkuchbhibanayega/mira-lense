@@ -26,6 +26,23 @@ public class HttpLlm implements Llm {
     private static final int READ_TIMEOUT_MS = 60000;
     /** How many times one call may be retried on a busy provider. A 429 is a normal Tuesday here. */
     private static final int ATTEMPTS = 8;
+    /**
+     * How many times one call is retried when the provider says it is over its budget.
+     *
+     * A 429 comes with a suggested wait measured in minutes, and eight of those is a whole run spent asleep. Two
+     * tries with a short backoff, then the run falls through to the local path, which needs no model.
+     */
+    private static final int BUSY_ATTEMPTS = 2;
+    /** How long this run may spend waiting on the provider at all. Reset at the start of every run. */
+    public static final com.mira.tester.core.ModelBudget BUDGET = new com.mira.tester.core.ModelBudget();
+    /** True once the run has given up on the model, so the report can say so instead of implying it was used. */
+    public static volatile boolean gaveUp = false;
+
+    /** A fresh budget for a fresh run. */
+    public static void resetBudget() {
+        BUDGET.reset();
+        gaveUp = false;
+    }
     /** A small floor between calls, so a fast run does not hammer the provider into a 429. */
     private static final long MIN_GAP_MS = 700;
 
@@ -138,6 +155,11 @@ public class HttpLlm implements Llm {
     }
 
     private String call(List<Msg> messages, boolean jsonMode, int attempts) throws Exception {
+        if (gaveUp) {
+            // The budget for this run is spent. Every later call would only be another wait, so it is refused
+            // here and the caller uses the local path it already has.
+            throw new com.mira.tester.core.LlmError(429, "the model was over its budget for this run");
+        }
         if (key.length() == 0) throw new IllegalStateException("Add your API key in AI settings.");
         if (base.length() == 0) throw new IllegalStateException("Add the API base URL in AI settings.");
 
@@ -171,11 +193,26 @@ public class HttpLlm implements Llm {
                 if (code == 429 || code >= 500) {
                     long retryAfter = retryAfterMs(con);
                     con.disconnect();
-                    if (a + 1 >= attempts) {
-                        Log.add("AI busy (" + code + ") on the last of " + attempts + " attempts");
+                    if (BUDGET.exhausted()) {
+                        gaveUp = true;
+                        Log.add("AI busy (" + code + ") and this run has already waited "
+                                + (BUDGET.spentMs() / 1000) + " s on the provider, so Mira carries on without the "
+                                + "model: the scripted path needs none of it");
+                        throw new LlmError(code, "the model's budget for this run was spent");
+                    }
+                    if (a + 1 >= Math.min(attempts, BUSY_ATTEMPTS)) {
+                        gaveUp = true;
+                        Log.add("AI busy (" + code + ") on the last of " + Math.min(attempts, BUSY_ATTEMPTS)
+                                + " busy attempts, so Mira carries on without the model for the rest of the run");
                         throw new LlmError(code, "the model was busy");
                     }
-                    long wait = Backoff.busyMs(a + 1, retryAfter);
+                    long wait = BUDGET.clip(Backoff.busyMs(a + 1, retryAfter));
+                    if (!BUDGET.spend(wait)) {
+                        gaveUp = true;
+                        Log.add("AI busy (" + code + ") and the waiting budget for this run is spent, so Mira "
+                                + "carries on without the model");
+                        throw new LlmError(code, "the model's budget for this run was spent");
+                    }
                     waiting = "waiting for the model (retry " + (a + 1) + "/" + attempts + ", "
                             + Backoff.words(wait) + ")";
                     Log.add("AI busy (" + code + "): the provider's per-minute budget, waiting "

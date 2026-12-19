@@ -277,6 +277,9 @@ public final class MiraRun {
             }
             targetPkg = fg;
             RunConfig cfg = Store.config(ctx);
+            // A fresh run gets a fresh budget for waiting on the provider: a run that gave up on a busy model
+            // must not poison the next one.
+            HttpLlm.resetBudget();
             Llm llm = new HttpLlm(Store.providerId(ctx), Store.base(ctx), Store.key(ctx), Store.model(ctx));
             engine = new Engine(cfg, new AndroidChatUi(), llm, listener);
             engine.net = new AndroidNet(ctx);
@@ -394,6 +397,9 @@ public final class MiraRun {
             appName = appLabel(ctx, fg);
             AndroidAppUi aui = new AndroidAppUi();
             aui.setPackage(fg);
+            // A fresh run gets a fresh budget for waiting on the provider: a run that gave up on a busy model
+            // must not poison the next one.
+            HttpLlm.resetBudget();
             Llm llm = new HttpLlm(Store.providerId(ctx), Store.base(ctx), Store.key(ctx), Store.model(ctx));
             Strategy strategy = "script".equals(mode)
                     ? new ScriptedStrategy(llm, Script.parse(Store.scriptOrSheet(ctx)), appName)

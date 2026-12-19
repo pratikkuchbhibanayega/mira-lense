@@ -650,6 +650,7 @@ public final class MapReport {
 
         b.append(observed(t));
         b.append(screens(t));
+        b.append(modelNote());
         b.append("## How it ended\n");
         b.append(t.endReason == null || t.endReason.length() == 0 ? "The run ended without a reason recorded."
                 : t.endReason).append("\n\n");
@@ -711,7 +712,19 @@ public final class MapReport {
         return b.toString();
     }
 
-    /** The failure recorded against a script line, or null. */    /** The failure recorded against a script line, or null. */
+    /**
+     * One line when the run stopped using the model partway through, so a report never implies a model was
+     * judging screens it never saw.
+     */
+    static String modelNote() {
+        if (!com.mira.tester.app.HttpLlm.gaveUp) return "";
+        return "## The model was not used for the whole run\n"
+                + "The provider was over its budget for the minute, so after a short wait Mira carried on without "
+                + "it. Steps were matched, tapped and checked locally, which needs no model; the written "
+                + "observations and the end-of-flow judgement are the parts that are missing from this run.\n\n";
+    }
+
+    /** The failure recorded against a script line, or null. */    /** The failure recorded against a script line, or null. */    /** The failure recorded against a script line, or null. */
     private static ScriptedStrategy.Failure failureAt(java.util.List<ScriptedStrategy.Failure> fails, int line) {
         if (fails == null) return null;
         for (ScriptedStrategy.Failure f : fails) if (f.line == line) return f;
