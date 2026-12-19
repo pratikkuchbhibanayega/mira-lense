@@ -787,6 +787,31 @@ public final class ScriptedStrategy implements Strategy {
         return true;
     }
 
+    /**
+     * Marks the step in front of Mira done because the gate has just done it.
+     *
+     * The age gate chooses a band, and his sheet's next line is "tap 18 years and older" - the same action. Left
+     * alone, the sheet would tap it again on a screen that has already moved past it, and the step would fail
+     * after two long holds. This is the mirror of the gate yielding to a value his sheet supplies.
+     */
+    public boolean stepJustDone(String did) {
+        if (script == null || step >= script.size() || did == null) return false;
+        Step s = Step.of(script.step(step));
+        if (s.kind != Step.Kind.TAP) return false;
+        if (!Step.matches(did, s.text) && !Step.matches(s.text, did)) return false;
+        Log.add("script: step " + Steps.actionAt(script, step) + " (\"" + s.raw + "\") is what the gate just "
+                + "did, so it counts as done");
+        markLine(step);
+        stepsDone++;
+        step++;
+        attempts = 0;
+        scrolls = 0;
+        sweep = 0;
+        pending = null;
+        retried = false;
+        return true;
+    }
+
     /** The step the run could not get past, when the screen never changed after it failed. */
     public int blockedStep = 0;
     public String blockedWords = "";

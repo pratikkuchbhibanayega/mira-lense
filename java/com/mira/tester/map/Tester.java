@@ -271,6 +271,18 @@ public final class Tester {
      * the screens with findings are kept first, because a picture of a clean screen is worth less than a picture
      * of a broken one.
      */
+    /** Where that control is on the screen as it is now, or null when the point cannot be re-read. */
+    private int[] freshPoint(AppMap.Action action) {
+        if (eye == null || action == null || action.label == null || action.label.length() == 0) return null;
+        try {
+            java.util.List<com.mira.tester.audit.Seen> seen = eye.look();
+            com.mira.tester.audit.Seen hit = com.mira.tester.audit.Picture.find(seen, action.label);
+            return hit == null ? null : new int[]{hit.cx(), hit.cy()};
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
     /** The control that carries this screen forward: Continue, Next, Done. */
     private static El forwardControl(Snapshot now) {
         if (now == null) return null;
@@ -466,7 +478,7 @@ public final class Tester {
      * A device log is the only evidence of what ran, and a log that looks like an older build cannot be told
      * from an older build. This line makes the next log say which code is live, instead of leaving it a guess.
      */
-    public static final String BUILD_MARKER = "gate=value-only place=anchor expect=picture+ocr edge=clamped look=quiet age=one-verdict wait=still";
+    public static final String BUILD_MARKER = "gate=value-only place=anchor expect=picture+ocr edge=clamped look=quiet age=gate-consumes wait=still";
 
     public void run(boolean fresh) {
         startedAt = System.currentTimeMillis();
@@ -970,7 +982,17 @@ public final class Tester {
             after = typeInto(node, el, before, action.text);
         } else {
             if ("tap".equals(action.kind) && el != null) ui.tap(el.index);
-            else if ("tapAt".equals(action.kind)) ui.tapAt(action.x, action.y);
+            else if ("tapAt".equals(action.kind)) {
+                // A card that slides moves the button between the read and the tap. The point is re-read from the
+                // screen as it is now, and the log says when it had moved, instead of pressing the old place.
+                int[] fresh = freshPoint(action);
+                if (fresh != null && (Math.abs(fresh[0] - action.x) > 8 || Math.abs(fresh[1] - action.y) > 8)) {
+                    Log.add("tap: \"" + action.label + "\" had moved to " + fresh[0] + "," + fresh[1]
+                            + " (it was at " + action.x + "," + action.y + "), so the tap goes to where it is now");
+                }
+                if (fresh == null) ui.tapAt(action.x, action.y);
+                else ui.tapAt(fresh[0], fresh[1]);
+            }
             else if ("scroll".equals(action.kind)) ui.scroll();
             else if ("totop".equals(action.kind)) ui.toTop();
             else if ("sideways".equals(action.kind)) ui.scrollSideways();
@@ -1299,6 +1321,9 @@ public final class Tester {
         if (taken) {
             node.ageChosen = adult.words();
             Log.add("gate: \"" + adult.words() + "\" is chosen, so the screen is past the age gate");
+            if (strategy instanceof ScriptedStrategy) {
+                ((ScriptedStrategy) strategy).stepJustDone(adult.words());
+            }
         } else {
             node.ageChosen = "";
             node.ageFinding = "\"" + adult.words() + "\" did not take a tap on any of its parts, so the band "

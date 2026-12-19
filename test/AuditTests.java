@@ -547,6 +547,7 @@ public final class AuditTests {
         selectionChangeTests();
         pixelSelectionTests();
         ocrToleranceTests();
+        gateConsumesStepTests();
         drawWaitTests();
         pictureAndSafetyTests();
         wordsThenButtonsTests();
@@ -2119,6 +2120,51 @@ public final class AuditTests {
                 "failed=" + s.failedStep + " done=" + s.stepsDone + " log=" + Log.text());
         ok("ocr: the log says how much slack was used",
                 Log.text().contains("character(s) of difference"), Log.text());
+    }
+
+    /**
+     * His 1.1.47 run: the age gate chose the band, and his sheet's own step then tapped the same row again on a
+     * screen that had already moved past it, and failed after two long holds.
+     */
+    static void gateConsumesStepTests() throws Exception {
+        Log.clear();
+        El card = new El(2, "android.widget.TextView", "", "18 years and older", "", "", 131, 1593, 949, 1650,
+                false, false, false, false, false, true, true);
+        El box = new El(3, "android.widget.FrameLayout", "", "", "", "", 0, 1527, 1080, 1755,
+                true, false, false, false, false, true, true);
+        El cont = new El(4, "android.widget.Button", "", "Continue", "", "", 40, 1900, 1040, 2000,
+                true, false, false, false, false, true, true);
+        FakeApp app = new FakeApp()
+                .screen("Home", text(1, "Welcome", 120), el(5, "Start", true, false, "", 200))
+                .screen("Age", text(6, "miratest, how old are you?", 100), card, box, cont)
+                .screen("Main", text(1, "Before you start", 150))
+                .go("Home", "Start", "Age")
+                .go("Age", "Continue", "Main");
+        app.paints = true;
+        app.stateInvisible = true;
+        app.selects("Age", "", 3);
+        ScriptedStrategy s = new ScriptedStrategy(null,
+                Script.parse("tap Start; tap 18 years and older; tap Continue; expect before you start"), "Touchkin");
+        Tester t = tester(app, s);
+        t.run();
+        ok("gate step: the sheet's own tap of the band is not performed a second time",
+                Log.text().contains("is what the gate just did, so it counts as done"), Log.text());
+        ok("gate step: the band is not tapped again after the gate chose it",
+                app.tapPoints.size() <= 2, "points=" + app.tapPoints + " log=" + Log.text());
+        ok("gate step: the flow carries on to Continue and finishes",
+                s.failedStep.length() == 0 && s.stepsDone >= 4,
+                "failed=" + s.failedStep + " done=" + s.stepsDone + " end=" + t.endKind + " log=" + Log.text());
+
+        // a coordinate tap is aimed at where the control is now, not where it was when it was read
+        Log.clear();
+        FakeApp slide = new FakeApp().screen("Home", text(1, "Pick one", 150));
+        slide.picture = Arrays.asList(new com.mira.tester.audit.Seen("Continue", 60, 2100, 1000, 2180));
+        ScriptedStrategy ss = new ScriptedStrategy(null, Script.parse("tap Continue"), "App");
+        ss.setEye(slide.eye());
+        Tester ts = tester(slide, ss);
+        ts.run();
+        ok("slide: a coordinate tap is aimed at the place the picture gives now",
+                slide.tapPoints.contains("530,2140"), "points=" + slide.tapPoints);
     }
 
     /** An arrow with no label, named only by its direction: matched by shape and place, never by guessing. */
