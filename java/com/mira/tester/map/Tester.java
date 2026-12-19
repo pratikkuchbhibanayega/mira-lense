@@ -11,6 +11,7 @@ import com.mira.tester.audit.SystemDialog;
 import com.mira.tester.audit.LoginGate;
 import com.mira.tester.audit.Understand;
 import com.mira.tester.core.Backoff;
+import com.mira.tester.core.ChangeWatch;
 import com.mira.tester.core.Llm;
 import com.mira.tester.core.Log;
 
@@ -124,6 +125,19 @@ public final class Tester {
     public long emptyWaitMs = 10000;
     /** How often the tree is read again while waiting for a screen to draw. */
     public long drawPollMs = 200;
+    /**
+     * How long the screen is given to actually change after a tap, before the tap is called a no-op.
+     *
+     * A tap can land and the window sit perfectly still while the work happens off screen; the next screen
+     * arrives a second later. "Quiet" is not "changed", so nothing is judged until the screen really moved.
+     */
+    public long changeWaitMs = 10000;
+    /** The same window for a typing step: a field that shows a validation message does it quickly. */
+    public long typeChangeWaitMs = 2500;
+    /** The same window for Mira's own scrolling: a scroll that reveals nothing has nothing to wait for. */
+    public long scrollChangeWaitMs = 1500;
+    /** The same window when Mira is exploring rather than following his steps: time is the budget there. */
+    public long exploreChangeWaitMs = 5000;
     public long stillMs = 400;
     public long launchSettleMs = 1200;
     public volatile boolean stopFlag = false;
@@ -788,18 +802,21 @@ public final class Tester {
             Log.add("changed: \"" + node.name()
                     + "\" -> left the app for " + afterPkg);
         } else if (after.fingerprint().equals(before.fingerprint())) {
-            // A tap that did nothing is information, not a cue to press the next thing. Look once more, and
-            // only then record it as an observation.
-            Log.add("changed: \"" + node.name() + "\" is "
-                    + "unchanged after tapping \"" + action.label + "\"");
-            sleep(Math.max(quietMs, minActionGapMs));
-            Snapshot again = readDrawn("the screen after \"" + action.label + "\"");
-            if (!again.fingerprint().equals(before.fingerprint())) {
+            // A tap that did nothing is information, not a cue to press the next thing - but a screen that has
+            // gone quiet has not necessarily finished. On a slow phone the tap lands, the window sits still
+            // while the work happens off screen, and only then does anything change. Judging a step against the
+            // screen it came from is how a step that worked gets reported as a failure, so Mira waits for the
+            // screen to actually change before anything is judged.
+            long window = changeWindow(action);
+            Log.add("changed: \"" + node.name() + "\" is still unchanged after tapping \"" + action.label
+                    + "\"; waiting up to " + (window / 1000) + " s for the screen to change");
+            Snapshot again = waitForChange(before, window, action.label);
+            if (again != null) {
                 after = again;
                 edge.outcome = "moved";
                 edge.to = again.fingerprint();
                 AppMap.Node dest = map.observe(again);
-                Log.add("changed: it moved after all, to \"" + dest.name() + "\"");
+                Log.add("changed: it moved after all, to \"" + dest.name() + "\"" + howItChanged(before, again));
                 // No early return here: a screen that changed late is still a change, and a scripted run has to
                 // be told about it. Returning here left the step unfinished, so it was re-run against the new
                 // screen and failed there - a step that had already worked.
@@ -817,8 +834,13 @@ public final class Tester {
             edge.outcome = "moved";
             edge.to = after.fingerprint();
             AppMap.Node dest = map.observe(after);
-            Log.add("changed: \"" + node.name()
-                    + "\" -> \"" + dest.name() + "\"");
+            // The activity name staying the same is not the screen staying the same: an app whose screens are
+            // drawn by a webview keeps one activity the whole way through. So the element set decides, and the
+            // log says which kind of change it was instead of calling it unchanged.
+            Log.add(after.screen.equals(before.screen)
+                    ? "changed: the content on \"" + node.name() + "\" changed (same activity, "
+                            + before.els.size() + " elements before, " + after.els.size() + " after)"
+                    : "changed: \"" + node.name() + "\" -> \"" + dest.name() + "\"");
             String why = Judge.missed(action.label, action.guess, dest.title, dest.screen, after.texts());
             if (why != null) {
                 edge.misleading = true;
@@ -1468,6 +1490,75 @@ public final class Tester {
                     + " reads" + (stopFlag || pauseFlag ? ", and the wait was cut short" : ""));
         }
         return s;
+    }
+
+    /** How long a screen is given to change after an action: a tap needs longer than one of Mira's own scrolls. */
+    private long changeWindow(AppMap.Action action) {
+        String kind = action == null || action.kind == null ? "tap" : action.kind;
+        if ("scroll".equals(kind) || "totop".equals(kind) || "sideways".equals(kind)) {
+            return Math.min(changeWaitMs, scrollChangeWaitMs);
+        }
+        if ("type".equals(kind)) return Math.min(changeWaitMs, typeChangeWaitMs);
+        if (strategy instanceof ScriptedStrategy) return changeWaitMs;
+        return Math.min(changeWaitMs, exploreChangeWaitMs);
+    }
+
+    /**
+     * The screen as it is once it has actually changed, or null when it never did inside the window.
+     *
+     * A change is a different activity, or a materially different set of elements. The same activity with new
+     * words on it counts: an app drawn by a webview never changes its activity, so comparing window classes
+     * alone would call every screen in it unchanged. The new screen is settled in its turn, because the first
+     * frame of a transition is not the screen.
+     */
+    private Snapshot waitForChange(Snapshot before, long window, String what) throws Exception {
+        long start = System.currentTimeMillis();
+        // The chatbot tester's watch, doing the same job here: the quiet clock, and a re-check partway through
+        // the window that re-reads the screen and says what it saw, instead of one long blind wait.
+        ChangeWatch watch = new ChangeWatch(Math.max(2000, window / 2));
+        watch.restart(start);
+        int n = 0;
+        while (System.currentTimeMillis() - start < window && !stopFlag && !pauseFlag) {
+            n++;
+            Log.add("change: waiting for the screen to change after \"" + what + "\" (" + n + ")");
+            say("Waiting for the next screen (" + n + ")");
+            sleep(drawPollMs);
+            Snapshot s = ui.read();
+            if (!s.fingerprint().equals(before.fingerprint())) {
+                watch.changed(System.currentTimeMillis());
+                Log.add("change: the screen changed after " + (System.currentTimeMillis() - start) + " ms"
+                        + howItChanged(before, s));
+                return settle(s);
+            }
+            long now = System.currentTimeMillis();
+            if (watch.recheckDue(now)) {
+                // Re-read and decide again rather than trusting the clock: the screen in front of Mira is the
+                // evidence, and it is re-read here so a change that landed mid-poll is not missed.
+                Snapshot fresh = ui.read();
+                Log.add(watch.recheckNote(n, "the screen is still \"" + (fresh.screen == null || fresh.screen.length() == 0
+                        ? "this screen" : fresh.screen) + "\" with " + fresh.els.size() + " elements"));
+                if (!fresh.fingerprint().equals(before.fingerprint())) {
+                    watch.changed(System.currentTimeMillis());
+                    Log.add("change: the screen changed after " + (System.currentTimeMillis() - start) + " ms"
+                            + howItChanged(before, fresh));
+                    return settle(fresh);
+                }
+            }
+        }
+        Log.add("change: nothing changed in " + (System.currentTimeMillis() - start) + " ms, so \"" + what
+                + "\" really did not move the screen");
+        return null;
+    }
+
+    /** Which kind of change this was, in words: a new activity, or the same one with different content. */
+    private static String howItChanged(Snapshot before, Snapshot after) {
+        if (before == null || after == null) return "";
+        if (!after.screen.equals(before.screen)) {
+            return after.screen.length() == 0 ? " (the activity is gone)" : " (now \"" + after.screen + "\")";
+        }
+        String where = before.screen.length() == 0 ? "this screen" : "\"" + before.screen + "\"";
+        return " (same activity " + where + ", " + before.els.size() + " elements before, "
+                + after.els.size() + " after: the content changed)";
     }
 
     private Snapshot settle(Snapshot before) throws Exception {

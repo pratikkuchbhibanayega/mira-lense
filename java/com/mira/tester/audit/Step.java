@@ -129,13 +129,46 @@ public final class Step {
                 || l.equals("chevronright") || l.equals("gotonext");
     }
 
-    /** True when the screen shows the words an expectation asked for. */
+    /**
+     * True when the screen shows the words an expectation asked for.
+     *
+     * An expectation is written by a person reading the screen, so it has to survive the way the screen
+     * actually renders: a phrase that wraps across two lines, one that the app splits into several nodes (a
+     * title, then the rest of the sentence), punctuation inside it, a capital letter, a plural. Matching on the
+     * whole normalised sentence first, then on every word of it being present somewhere, covers all of those.
+     * A false failure here is worse than a lenient pass: it stops the rest of his sheet.
+     */
     public static boolean shows(String onScreen, String expected) {
         if (expected == null || expected.trim().length() == 0) return true;
-        List<String> want = words(expected);
-        List<String> have = words(onScreen == null ? "" : onScreen);
-        if (want.isEmpty()) return true;
-        for (String w : want) if (!have.contains(w)) return false;
+        String want = normal(expected);
+        if (want.length() == 0) return true;
+        String have = normal(onScreen);
+        if (have.length() == 0) return false;
+        if (have.contains(want)) return true;
+        List<String> ww = words(expected);
+        if (ww.isEmpty()) return true;
+        List<String> hw = words(onScreen);
+        for (String w : ww) if (!hasWord(hw, w)) return false;
         return true;
+    }
+
+    /**
+     * The text as the screen renders it, reduced to what carries meaning: lower case, punctuation and line
+     * breaks collapsed to single spaces. "Did you get access to me through an employer, insurer, or partner?"
+     * and "get access to me through an employer" then differ only by the words around them.
+     */
+    static String normal(String s) {
+        if (s == null) return "";
+        return s.toLowerCase(Locale.US).replaceAll("[^a-z0-9]+", " ").trim();
+    }
+
+    /** True when the screen carries this word, allowing for a plural or a short ending the app added. */
+    private static boolean hasWord(List<String> have, String w) {
+        for (String h : have) {
+            if (h.equals(w)) return true;
+            if (w.length() >= 3 && h.startsWith(w) && h.length() - w.length() <= 2) return true;
+            if (h.length() >= 5 && w.startsWith(h) && w.length() - h.length() <= 2) return true;
+        }
+        return false;
     }
 }

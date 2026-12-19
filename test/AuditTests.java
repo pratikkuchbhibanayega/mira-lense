@@ -75,11 +75,26 @@ public final class AuditTests {
         /** A tap whose destination appears a few reads later, as an app that draws its next screen slowly. */
         final Map<String, String> lateNav = new LinkedHashMap<String, String>();
         int lateAfterReads = 2;
+        /** When set, the late screen arrives after this many milliseconds instead of after so many reads. */
+        int lateAfterMs = 0;
+        long pendingAt = 0;
         String pendingScreen = null;
         int pendingReads = 0;
 
         FakeApp goLate(String from, String label, String to) {
             lateNav.put(from + "|" + label, to);
+            return this;
+        }
+
+        /** A tap whose only effect is new content on the same activity, as an app drawn by a webview does. */
+        final Map<String, List<El>> swapOnTap = new LinkedHashMap<String, List<El>>();
+        int swapAfterReads = 3;
+        List<El> pendingSwap = null;
+        String swapScreen = null;
+        int swapReads = 0;
+
+        FakeApp swaps(String from, String label, El... els) {
+            swapOnTap.put(from + "|" + label, new ArrayList<El>(Arrays.asList(els)));
             return this;
         }
 
@@ -129,9 +144,18 @@ public final class AuditTests {
         public Snapshot read() {
             reads++;
             generation++;
+            if (pendingSwap != null && ++swapReads >= swapAfterReads) {
+                screens.put(swapScreen, pendingSwap);
+                pendingSwap = null;
+                swapScreen = null;
+                swapReads = 0;
+            }
             if (pendingScreen != null) {
                 pendingReads++;
-                if (pendingReads >= lateAfterReads) {
+                boolean due = lateAfterMs > 0
+                        ? System.currentTimeMillis() - pendingAt >= lateAfterMs
+                        : pendingReads >= lateAfterReads;
+                if (due) {
                     history.push(current);
                     current = pendingScreen;
                     pendingScreen = null;
@@ -176,6 +200,12 @@ public final class AuditTests {
         public boolean tap(int index) {
             for (El e : screens.get(current)) {
                 if (e.index != index) continue;
+                List<El> swap = swapOnTap.get(current + "|" + e.label());
+                if (swap != null) {
+                    pendingSwap = swap;
+                    swapScreen = current;
+                    swapReads = 0;
+                }
                 taps++;
                 if (order != null) order.add("tap:" + e.label());
                 tapScreens.add(current);
@@ -187,6 +217,7 @@ public final class AuditTests {
                 if (next == null && lateNav.containsKey(current + "|" + e.label())) {
                     pendingScreen = lateNav.get(current + "|" + e.label());
                     pendingReads = 0;
+                    pendingAt = System.currentTimeMillis();
                 }
                 if (next != null) {
                     history.push(current);
@@ -405,6 +436,12 @@ public final class AuditTests {
         t.quietMs = 20;
         t.settleFloorMs = 10;
         t.settleCapMs = 200;
+        // the real wait for a screen to change is ten seconds; here the fake app moves in reads, not in
+        // seconds, so the same rule runs on a window the suite can afford
+        t.changeWaitMs = 500;
+        t.typeChangeWaitMs = 200;
+        t.scrollChangeWaitMs = 150;
+        t.exploreChangeWaitMs = 300;
         t.minActionGapMs = 0;
         t.launchSettleMs = 10;
         t.maxTransitions = 40;
@@ -437,6 +474,7 @@ public final class AuditTests {
         sheetFlowTests();
         arrowShapeTests();
         screenChangeTests();
+        changeWaitTests();
         drawWaitTests();
         pictureAndSafetyTests();
         wordsThenButtonsTests();
@@ -1263,6 +1301,89 @@ public final class AuditTests {
         ok("unreadable: the step is flagged unreadable, not failed on the app",
                 direct.anyFailed() && direct.failures.get(0).reason.contains("could not be read"),
                 direct.anyFailed() ? direct.failures.get(0).reason : "no failure recorded");
+    }
+
+    /**
+     * His real sheet, step 1: the tap landed, the screen sat still while the app did its work, the settle window
+     * closed first, and the expectation was then judged against the screen the run had just left. Quiet is not
+     * changed, so nothing may be judged until the screen actually changed.
+     */
+    static void changeWaitTests() {
+        // 1. the next screen arrives about a second after the tap, well after the settle window closed
+        Log.clear();
+        FakeApp slow = new FakeApp()
+                .screen("Home", text(1, "Welcome to FreshCart", 150),
+                        el(2, "Next Screen", true, false, "", 300))
+                .screen("Onboarding2", text(1, "Did you get access to me", 150),
+                        text(2, "through an employer, insurer, or partner?", 240));
+        slow.goLate("Home", "Next Screen", "Onboarding2");
+        slow.lateAfterMs = 900;
+        ScriptedStrategy s = new ScriptedStrategy(null,
+                Script.parse("tap Next Screen; expect get access to me through an employer"), "FreshCart");
+        Tester t = tester(slow, s);
+        t.changeWaitMs = 6000;
+        t.run();
+        ok("change wait: a step whose screen arrives after the settle window still counts as done",
+                s.stepsDone == 2 && s.failedStep.length() == 0,
+                "done=" + s.stepsDone + " failed=" + s.failedStep + " end=" + t.endKind);
+        ok("change wait: the expectation is not judged against the screen the run just left",
+                !"script_failures".equals(t.endKind) && t.scriptKind().length() >= 0, t.endKind + " / " + t.scriptKind());
+        ok("change wait: the log says it waited for a change instead of calling the screen unchanged",
+                Log.text().contains("waiting up to 6 s for the screen to change")
+                        && Log.text().contains("the screen changed after"),
+                Log.text());
+
+        // 2. the same activity, new content: an app drawn by a webview never changes its window class
+        Log.clear();
+        FakeApp web = new FakeApp()
+                .screen("Home", text(1, "Your basket", 150), el(2, "View receipt", true, false, "", 300))
+                .swaps("Home", "View receipt", text(1, "Your order is confirmed", 150),
+                        text(2, "We will email you when it ships", 240));
+        web.swapAfterReads = 4;
+        ScriptedStrategy s2 = new ScriptedStrategy(null,
+                Script.parse("tap View receipt; expect Your order is confirmed"), "FreshCart");
+        Tester t2 = tester(web, s2);
+        t2.changeWaitMs = 6000;
+        t2.run();
+        ok("change wait: new content on the same activity is a change, and the step passes",
+                s2.stepsDone == 2 && s2.failedStep.length() == 0,
+                "done=" + s2.stepsDone + " failed=" + s2.failedStep + " log=" + Log.text());
+        ok("change wait: the log says the content changed on the same activity",
+                Log.text().contains("same activity"), Log.text());
+
+        // 3. a tap that really does nothing: it is only called a no-op after the whole window
+        Log.clear();
+        FakeApp dead = new FakeApp()
+                .screen("Home", text(1, "Settings", 150), el(2, "Sync now", true, false, "", 300));
+        ScriptedStrategy s3 = new ScriptedStrategy(null, Script.parse("tap Sync now; tap Nothing here"), "App");
+        Tester t3 = tester(dead, s3);
+        t3.changeWaitMs = 3000;
+        long at = System.currentTimeMillis();
+        t3.run();
+        long took = System.currentTimeMillis() - at;
+        ok("change wait: a tap that moves nothing is called a no-op only after the window",
+                Log.text().contains("really did not move the screen"), Log.text());
+        ok("change wait: the wait re-reads the screen partway through instead of sitting on the clock",
+                Log.text().contains("wait check:") && Log.text().contains("re-reading the screen and deciding again"),
+                Log.text());
+        ok("change wait: the dead tap is not waited out for longer than the window", took < 20000,
+                "took=" + took + " ms");
+
+        // 4. the expectation itself: wrapped, split across nodes, punctuated, plural
+        ok("expect: a phrase the screen renders inside a longer sentence is on the screen",
+                com.mira.tester.audit.Step.shows(
+                        "Did you get access to me through an employer, insurer, or partner?",
+                        "get access to me through an employer"), null);
+        ok("expect: a phrase split across two nodes is still one phrase",
+                com.mira.tester.audit.Step.shows(
+                        "Did you get access to me " + "through an employer, insurer, or partner?",
+                        "get access to me through an employer"), null);
+        ok("expect: a plural on the screen satisfies a singular expectation",
+                com.mira.tester.audit.Step.shows("Manage your subscriptions", "manage subscription"), null);
+        ok("expect: words that are not on the screen still fail",
+                !com.mira.tester.audit.Step.shows("Order placed", "Your order is confirmed"), null);
+        ok("expect: an empty expectation passes, as before",
+                com.mira.tester.audit.Step.shows("anything", "  "), null);
     }
 
     /** An arrow with no label, named only by its direction: matched by shape and place, never by guessing. */

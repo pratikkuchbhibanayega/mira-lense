@@ -1024,10 +1024,11 @@ public class Engine {
                                 List<String> beforeOptions) throws Exception {
         long start = System.currentTimeMillis();
         String lastDelta = null;
-        long lastChange = start;
+        // The same watch the app-tester's change detection uses: quiet is not changed, and a wait re-reads the
+        // screen after a stretch with nothing new instead of sitting on the clock.
+        ChangeWatch watch = new ChangeWatch(recheckMs);
         int reads = 0;
         boolean boxGone = false;
-        long lastCheck = start;
         long budget = waitBudgetMs > 0 ? waitBudgetMs : replyTimeoutMs;
         while (System.currentTimeMillis() - start < budget) {
             if (stopFlag) return null;
@@ -1048,7 +1049,7 @@ public class Engine {
             boolean optionsAppeared = optionsChanged(beforeOptions, optsNow);
             if (!key.equals(lastDelta)) {
                 lastDelta = key;
-                lastChange = System.currentTimeMillis();
+                watch.changed(System.currentTimeMillis());
                 if (!d.isEmpty()) {
                     Log.add("waiting: reply grew to " + d.size() + " lines / " + key.length() + " chars"
                             + (box ? "" : ", and the message box is gone (the bot is still writing)"));
@@ -1070,15 +1071,13 @@ public class Engine {
             // The second safety net: a wait never just sits on the clock. After a stretch with nothing new
             // (no reply text, no options, no composer) Mira re-reads the screen and decides again.
             long now = System.currentTimeMillis();
-            if (now - lastChange >= recheckMs && now - lastCheck >= recheckMs) {
-                lastCheck = now;
+            if (watch.recheckDue(now)) {
                 List<String> fresh = safeOptions();
                 boolean composerBack = typedInBox && (safeHasInput() || safeHasInputLoose());
-                Log.add("wait check: " + (recheckMs / 1000) + " s with nothing new (" + reads + " reads, "
-                        + (d.isEmpty() ? "no new text" : "text unchanged at " + key.length() + " chars") + ", "
+                Log.add(watch.recheckNote(reads,
+                        (d.isEmpty() ? "no new text" : "text unchanged at " + key.length() + " chars") + ", "
                         + (fresh.isEmpty() ? "no options" : "options: " + join(fresh, " | ")) + ", "
-                        + (composerBack ? "the message box is back" : "no message box")
-                        + ") - re-reading the screen and deciding again");
+                        + (composerBack ? "the message box is back" : "no message box")));
                 if (!fresh.isEmpty()) {
                     Log.add("wait check: real options are on screen, so the reply is the choice it is waiting "
                             + "for: Mira taps instead of waiting (" + join(fresh, " | ") + ")");
@@ -1105,7 +1104,7 @@ public class Engine {
             // The same buttons can come back with the same words (this app repeats its three pills), so a
             // screen whose pill row did not change still finishes the reply once the bot's text holds still
             // and there is no box to wait for.
-            if (!optsNow.isEmpty() && !box && System.currentTimeMillis() - lastChange >= 300) {
+            if (!optsNow.isEmpty() && !box && watch.quietFor(System.currentTimeMillis()) >= 300) {
                 Log.add("reply finished: the bot's text held still with options on screen ("
                         + join(optsNow, " | ") + ") after " + (System.currentTimeMillis() - start) + " ms, "
                         + reads + " reads");
@@ -1120,7 +1119,7 @@ public class Engine {
             }
             if (boxGone) {
                 // the box is back: the reply is finished, and its text gets a moment to stop changing
-                if (System.currentTimeMillis() - lastChange >= 300) {
+                if (watch.quietFor(System.currentTimeMillis()) >= 300) {
                     Log.add("reply finished: the message box came back after "
                             + (System.currentTimeMillis() - start) + " ms, " + reads + " reads");
                     return join(d);
@@ -1129,7 +1128,7 @@ public class Engine {
             }
             // the box never left: an app that keeps its composer on screen while writing, so the text timer ends
             // the wait instead
-            if (System.currentTimeMillis() - lastChange >= settleMs()) {
+            if (watch.quietFor(System.currentTimeMillis()) >= settleMs()) {
                 Log.add("reply settled after " + (System.currentTimeMillis() - start) + " ms, " + reads
                         + " reads (the message box stayed on screen, so the text timer ended the wait)");
                 return join(d);

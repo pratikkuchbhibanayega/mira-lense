@@ -270,6 +270,9 @@ public final class ScriptedStrategy implements Strategy {
         for (El e : now.els) {
             String label = e.label();
             if (label.length() > 0) b.append(label).append(' ');
+            // A node can carry words in its description as well as its text, and a heading is often split from
+            // the sentence under it. Both halves are on the screen, so both are offered to the expectation.
+            if (e.desc.length() > 0 && !e.desc.equals(e.text)) b.append(e.desc).append(' ');
         }
         return b.toString();
     }
