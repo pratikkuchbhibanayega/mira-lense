@@ -167,6 +167,14 @@ public final class ScriptedStrategy implements Strategy {
      * step failed after three attempts. A control that is already selected or ticked has nothing to do: the step
      * counts as done and says so, instead of tapping a thing that is already in the state the step asked for.
      */
+    /** Taps that changed nothing, as "step|words", so the report can link a later failure to them. */
+    private final java.util.List<String> changedNothing = new java.util.ArrayList<String>();
+
+    /** For the report: the taps that changed nothing, in order. */
+    public java.util.List<String> changedNothingTaps() {
+        return changedNothing;
+    }
+
     /** True when the step in front of Mira was counted done because its control is already chosen. */
     private boolean countedAlready;
 
@@ -931,7 +939,22 @@ public final class ScriptedStrategy implements Strategy {
             Log.add("script: the \"" + lastActionWords + "\" tap did nothing, so Mira taps \"" + lastActionWords
                     + "\" once more");
         } else {
-            fail(null, "the screen did not change after the control was used, three times");
+            // His rule, and it removes a whole class of false failures: a tap that changes nothing is not a
+            // failure. The control is already in its final state (a bottom bar tab, a chosen card, a switch that
+            // was already on), or the app ignored it - either way the checks after it decide the case, and the
+            // report keeps the note so a later failure can be read as the consequence of this tap.
+            Log.add("script: the \"" + lastActionWords + "\" tap changed nothing, so it counts as done and the run "
+                    + "carries on; the checks after it decide the case");
+            changedNothing.add(Steps.actionAt(script, step) + "|" + lastActionWords);
+            markLine(step);
+            stepsDone++;
+            step++;
+            attempts = 0;
+            scrolls = 0;
+            sweep = 0;
+            retried = false;
+            retryUsed = false;
+            return;
         }
     }
 

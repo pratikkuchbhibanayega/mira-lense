@@ -581,6 +581,13 @@ public final class MapReport {
                 // numbers match the rows he wrote.
                 b.append("   \u00b7 check ").append(passed ? "\u2713" : failed ? "\u2717" : "\u00b7")
                         .append(' ').append(Steps.checkText(stepLine)).append('\n');
+                if (failed) {
+                    String cause = changedNothingBefore(t, i);
+                    if (cause.length() > 0) {
+                        b.append("     the \"").append(cause).append("\" tap before this changed nothing, so "
+                                + "this check was answered on the screen that tap left behind\n");
+                    }
+                }
                 String found = t.scriptSwipeEvidence().get(Steps.checkText(stepLine));
                 if (passed && found != null && found.length() > 0) {
                     // A pass that came from the whole-screen reading is auditable: which swipe, and its picture.
@@ -609,6 +616,15 @@ public final class MapReport {
                 if (previousAction > 0) {
                     b.append("   It failed straight after step ").append(previousAction)
                             .append(" failed, so it may be a consequence of that one.\n");
+                }
+            }
+            if (failed && Step.of(stepLine).kind == Step.Kind.EXPECT) {
+                // A check that failed after a tap that changed nothing reads differently from one that failed
+                // out of the blue: the cause is named, so nobody has to work out the chain.
+                String cause = changedNothingBefore(t, i);
+                if (cause.length() > 0) {
+                    b.append("   The \"").append(cause).append("\" tap before this changed nothing, so this check "
+                            + "was answered on the screen that tap left behind.\n");
                 }
             }
             if (failed && fails.isEmpty()) {
@@ -753,6 +769,23 @@ public final class MapReport {
                 : " screens have something marked on them").append(" of ").append(t.map.nodes().size())
                 .append(".\n\n");
         return b.toString();
+    }
+
+    /** The nearest tap that changed nothing before this line, in words, or "". */
+    private static String changedNothingBefore(Tester t, int line) {
+        String best = "";
+        for (String entry : t.scriptChangedNothing()) {
+            int bar = entry.indexOf('|');
+            if (bar <= 0) continue;
+            int at;
+            try {
+                at = Integer.parseInt(entry.substring(0, bar).trim());
+            } catch (Exception e) {
+                continue;
+            }
+            if (at <= line) best = entry.substring(bar + 1);
+        }
+        return best;
     }
 
     /** One screen's picture as the report carries it: a marker the paper draws and the screen names. */

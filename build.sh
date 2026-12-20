@@ -6,9 +6,9 @@ set -euo pipefail
 FLAVOR=${1:-chat}
 if [ "$FLAVOR" = "lens" ]; then
   MANIFEST=AndroidManifest-lens.xml
-  APK=mira-lens-1.1.61.apk
-  VCODE=67
-  VNAME=1.1.61
+  APK=mira-lens-1.1.62.apk
+  VCODE=68
+  VNAME=1.1.62
 else
   MANIFEST=AndroidManifest.xml
   APK=mira-v9-7.apk

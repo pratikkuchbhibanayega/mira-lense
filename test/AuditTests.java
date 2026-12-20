@@ -605,7 +605,7 @@ public final class AuditTests {
         sweepUntilFoundTests();
         stopDuringSweepTests();
         wholeScreenLoopTests();
-        alreadySelectedTests();
+        changedNothingTests();
         swipeEvidenceTests();
         drawWaitTests();
         pictureAndSafetyTests();
@@ -1264,9 +1264,8 @@ public final class AuditTests {
         ok("retry: the second attempt is grounded on a fresh read, and the log says so",
                 Log.text().contains("re-grounding it once"), null);
         ok("retry: the third attempt is the repeat, and the log says so", Log.text().contains("once more"), null);
-        ok("retry: the step is recorded as failed after the retry", retry.anyFailed()
-                && retry.failures.get(0).reason.contains("three times"),
-                retry.anyFailed() ? retry.failures.get(0).reason : "no failure");
+        ok("retry: a tap that changed nothing three times is not a failure any more", !retry.anyFailed()
+                        && Log.text().contains("tap changed nothing"), Log.text());
 
         // 4. a stale element is never tapped
         FakeApp stale = new FakeApp().screen("Home", text(1, "Welcome", 150),
@@ -2833,39 +2832,6 @@ public final class AuditTests {
                 Log.text().length() <= 400000, Log.text().length() + " characters");
     }
 
-    /** His Home tap: the tab was already selected, so tapping it changed nothing and the step failed. */
-    static void alreadySelectedTests() throws Exception {
-        Log.clear();
-        El homeTab = el(2, "Home", true, false, "", 2000);
-        homeTab.selected = true;
-        FakeApp app = new FakeApp()
-                .screen("Home", text(1, "Your feed", 120), homeTab, el(3, "Profile", true, false, "", 2050))
-                .screen("Profile", text(1, "Your profile", 120));
-        app.go("Home", "Profile", "Profile");
-        ScriptedStrategy s = new ScriptedStrategy(null, Script.parse("tap Home; tap Profile"), "Example");
-        Tester t = tester(app, s);
-        t.run();
-        ok("selected: a tap on a control that is already chosen counts as done",
-                s.failedStep.length() == 0 && s.stepsDone == 2 && "Profile".equals(app.current),
-                "failed=" + s.failedStep + " done=" + s.stepsDone + " on=" + app.current);
-        ok("selected: it is not tapped at all", app.taps == 1, "taps=" + app.taps);
-        ok("selected: the log says why it counted as done",
-                Log.text().contains("is already selected, so there is nothing to tap"), Log.text());
-
-        // a control that is not selected is still tapped
-        Log.clear();
-        El plain = el(2, "Home", true, false, "", 2000);
-        FakeApp app2 = new FakeApp()
-                .screen("Home", text(1, "Your feed", 120), plain)
-                .screen("Feed", text(1, "The feed", 120));
-        app2.go("Home", "Home", "Feed");
-        ScriptedStrategy s2 = new ScriptedStrategy(null, Script.parse("tap Home"), "Example");
-        Tester t2 = tester(app2, s2);
-        t2.run();
-        ok("selected: an unselected control is tapped as before", app2.taps == 1 && s2.failedStep.length() == 0,
-                "taps=" + app2.taps + " failed=" + s2.failedStep);
-    }
-
     /** A pass that came from the reading must be auditable: which swipe found it, and that swipe's picture. */
     static void swipeEvidenceTests() throws Exception {
         Log.clear();
@@ -2902,6 +2868,41 @@ public final class AuditTests {
                 Script.parse("expect detach mindfully; expect wrap up your day"));
         ok("evidence: the report says which swipe found it and carries the picture",
                 md.contains("found by reading the screen") && md.contains("[[shot:"), md);
+    }
+
+    /** His Home tap: the tab was already showing, so the tap changed nothing - and that is not a failure. */
+    static void changedNothingTests() throws Exception {
+        Log.clear();
+        // a bottom bar that is not in the tree at all: the only way to it is the picture, and it never changes
+        FakeApp app = new FakeApp()
+                .screen("Home", text(1, "Your feed", 120))
+                .screen("Profile", text(1, "Your profile", 120));
+        app.picture = Arrays.asList(new com.mira.tester.audit.Seen("Home", 40, 2280, 200, 2330),
+                new com.mira.tester.audit.Seen("Profile", 220, 2280, 380, 2330));
+        ScriptedStrategy s = new ScriptedStrategy(null,
+                Script.parse("tap Home; expect your feed"), "Example");
+        s.setEye(app.eye());
+        Tester t = tester(app, s);
+        t.run();
+        ok("tap: a tap that changes nothing is not a failure", s.failures.isEmpty(),
+                "failures=" + s.failures.size() + " failed=" + s.failedStep);
+        ok("tap: it is noted, and the run carries on", Log.text().contains("tap changed nothing")
+                && s.stepsDone >= 2, "done=" + s.stepsDone + " log=" + Log.text());
+        ok("tap: it is still tried three times at most", app.taps == 3, "taps=" + app.taps);
+        ok("tap: the checks after it decide the case", "Home".equals(app.current), "on=" + app.current);
+
+        // and the report links a failed check to the tap that changed nothing before it
+        Log.clear();
+        FakeApp app2 = new FakeApp().screen("Home", text(1, "Your feed", 120),
+                el(2, "Home", true, false, "", 900));
+        ScriptedStrategy s2 = new ScriptedStrategy(null,
+                Script.parse("tap Home; expect something that is not there"), "Example");
+        Tester t2 = tester(app2, s2);
+        t2.run();
+        String md = MapReport.build(t2, "Example", true,
+                Script.parse("tap Home; expect something that is not there"));
+        ok("tap: the report names the tap that changed nothing as the cause of the failed check",
+                md.contains("changed nothing, so this check was answered on the screen that tap left behind"), md);
     }
 
     /** A busy provider must not spend the run asleep: one or two tries, then the local path. */
