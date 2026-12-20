@@ -711,7 +711,8 @@ public class MainActivity extends Activity {
                 + "go to checkout");
         scriptBox.addView(scriptField);
         scriptBox.addView(UiKit.text(this, "One step per line, or one line with commas and \"then\". "
-                + "Mira never signs up, pays or posts anything.", 11.5f, UiKit.TEXT3, false));
+                + "A line like \"ensure Self-care\" goes back to that tab, and is fine when the app is already "
+                + "there. Mira never signs up, pays or posts anything.", 11.5f, UiKit.TEXT3, false));
         stepsInfo = UiKit.text(this, "", 11.5f, UiKit.TEXT3, true);
         stepsInfo.setPadding(0, UiKit.dp(this, UiKit.S2), 0, 0);
         scriptBox.addView(stepsInfo);

@@ -8,9 +8,10 @@ import java.util.Locale;
 /**
  * One line of a script, read as what it asks for.
  *
- * Three kinds, and nothing invented beyond them:
+ * Four kinds, and nothing invented beyond them:
  *   "enter Email address: pratik@example.com"   type the text into the field he named
  *   "expect Your order is confirmed"             the screen must show this
+ *   "ensure Self-care"                           the app must be showing that section, and this never fails
  *   anything else                                tap the control that means this
  *
  * A typing line is split on the FIRST colon only. "enter URL: https://example.com:8080/x" has to keep the
@@ -18,7 +19,7 @@ import java.util.Locale;
  */
 public final class Step {
 
-    public enum Kind {TAP, TYPE, EXPECT}
+    public enum Kind {TAP, TYPE, EXPECT, ENSURE}
 
     public final Kind kind;
     /** TYPE: the field he named. */
@@ -41,6 +42,21 @@ public final class Step {
         if (lower.startsWith("expect ") || lower.startsWith("expect:")) {
             int cut = lower.startsWith("expect:") ? 7 : 7;
             return new Step(Kind.EXPECT, "", raw.substring(Math.min(cut, raw.length())).trim(), raw);
+        }
+        if (lower.startsWith("ensure ") || lower.startsWith("ensure:")) {
+            // "ensure Self-care" or "ensure the Self-care tab": the section, not the words around it.
+            String what = raw.substring(7).trim();
+            String w = what.toLowerCase(Locale.US);
+            if (w.startsWith("the ")) {
+                what = what.substring(4).trim();
+                w = what.toLowerCase(Locale.US);
+            }
+            if (w.endsWith(" tab")) {
+                what = what.substring(0, what.length() - 4).trim();
+            } else if (w.endsWith(" section")) {
+                what = what.substring(0, what.length() - 8).trim();
+            }
+            if (what.length() > 0) return new Step(Kind.ENSURE, "", what, raw);
         }
         if (lower.startsWith("enter ") || lower.startsWith("type ") || lower.startsWith("fill ")) {
             int colon = raw.indexOf(':');

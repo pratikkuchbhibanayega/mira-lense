@@ -178,6 +178,59 @@ public final class ScriptedStrategy implements Strategy {
     /** True when the step in front of Mira was counted done because its control is already chosen. */
     private boolean countedAlready;
 
+    /** Counts an "ensure" line done and moves on: the step always succeeds, and the report shows it. */
+    private void ensureDone() {
+        markLine(step);
+        stepsDone++;
+        step++;
+        attempts = 0;
+        scrolls = 0;
+        sweep = 0;
+        retried = false;
+        retryUsed = false;
+    }
+
+    /** Words with everything but letters and digits taken out, so "Self-care" and "self care" are one word. */
+    private static String flat(String s) {
+        return s == null ? "" : s.toLowerCase(java.util.Locale.US).replaceAll("[^a-z0-9]", "");
+    }
+
+    /**
+     * The tab that names a section, as a bottom bar's tab does.
+     *
+     * A tab lives in the navigation region at the bottom of the screen, so when two things carry the same words
+     * the lower one wins, and a clickable one beats a plain label.
+     */
+    private El sectionTab(Snapshot now, String section) {
+        if (now == null || section == null || section.length() == 0) return null;
+        El strict = null, loose = null;
+        for (El e : now.els) {
+            if (!e.visible || !e.enabled) continue;
+            String label = e.label();
+            if (label.length() < 2 || !Step.matches(label, section)) continue;
+            // A bar at the bottom of the screen, or a node the driver already called navigation. A card in the
+            // feed can carry the same words, and tapping that is not the same thing as choosing the section.
+            boolean bar = "nav".equals(e.region) || (now.height > 0 && e.t > now.height * 72 / 100);
+            if (bar && (strict == null || tabRank(e) > tabRank(strict))) strict = e;
+            if (loose == null || tabRank(e) > tabRank(loose)) loose = e;
+        }
+        return strict != null ? strict : loose;
+    }
+
+    private static long tabRank(El e) {
+        return ("nav".equals(e.region) ? 4000000L : 0L) + (e.clickable ? 2000000L : 0L) + Math.max(0, e.t);
+    }
+
+    /** True when the screen is the section itself: its title carries the section's name. */
+    private boolean sectionOnScreen(Snapshot now, String section) {
+        if (now == null) return false;
+        String title = now.title();
+        String want = flat(section);
+        if (title == null || want.length() == 0) return false;
+        String t = flat(title);
+        return t.equals(want) || t.contains(want);
+    }
+
     private AppMap.Action tapOrDone(El e, Snapshot now) {
         if (e != null && (e.selected || e.checked)) {
             String name = e.label().length() == 0 ? "this control" : "\"" + e.label() + "\"";
@@ -247,6 +300,37 @@ public final class ScriptedStrategy implements Strategy {
         // Nothing in here may loop on the same line: a check that is judged four times without advancing is
         // recorded as failed and the run moves on, because a loop that repeats identical work forever is how a
         // run froze and flooded its own log on his phone.
+        // "ensure <tab>": make sure the app is showing that section, and never fail the case doing it.
+        //
+        // His run at 17:07: a "tap back" after a pack landed on the Home feed instead of the Library grid, the
+        // next check then swept five screens on Home, failed, and took nine checks after it down with it. He
+        // asked for a recovery step. It is written as idempotent rather than as a retry, because a plain
+        // "tap Self-care" fails when the app is already there - the trap that bit twice today.
+        while (step < script.size()) {
+            Step s = Step.of(script.step(step));
+            if (s.kind != Step.Kind.ENSURE) break;
+            El tab = sectionTab(now, s.text);
+            boolean there = (tab != null && (tab.selected || tab.checked)) || sectionOnScreen(now, s.text);
+            if (there) {
+                Log.add("script: step " + Steps.actionAt(script, step) + " (\"" + s.raw + "\"): already in "
+                        + s.text + ", nothing to tap");
+                ensureDone();
+                continue;
+            }
+            if (tab == null) {
+                // Nothing to press. It is not a failure: the checks after it are still worth judging, and the
+                // log says what was missing so a failed check behind it can be read as its consequence.
+                Log.add("script: step " + Steps.actionAt(script, step) + " (\"" + s.raw + "\"): there is no \""
+                        + s.text + "\" tab on this screen, so there is nothing to tap and the case carries on");
+                ensureDone();
+                continue;
+            }
+            Log.add("script: step " + Steps.actionAt(script, step) + " (\"" + s.raw + "\"): the app is not in "
+                    + s.text + ", so Mira taps \"" + tab.label() + "\"");
+            AppMap.Action a = tap(tab, now);
+            pending = a;
+            return a;
+        }
         int judgedAt = -1;
         int judgedAgain = 0;
         while (step < script.size()) {
@@ -923,6 +1007,16 @@ public final class ScriptedStrategy implements Strategy {
             return;
         }
         pending = null;
+        Step holding = Step.of(currentStep());
+        if (holding.kind == Step.Kind.ENSURE) {
+            // His rule for this step: it never fails the case. The tab was already where the step asked, or the
+            // app ignored the tap; either way the section is as close as Mira can get, and the checks decide.
+            Log.add("script: step " + Steps.actionAt(script, step) + " (\"" + holding.raw + "\"): the tap did "
+                    + "not move the screen, so it counts as already in " + holding.text
+                    + " and the case carries on");
+            ensureDone();
+            return;
+        }
         // The tap landed and the screen did not change. Do not press it again: re-read, re-ground the step
         // against what is actually there now, and try once. A second blind tap of the same control is what a
         // bad tester does, and it hides the real problem.

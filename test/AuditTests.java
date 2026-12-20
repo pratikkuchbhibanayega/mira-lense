@@ -1,6 +1,7 @@
 import com.mira.tester.audit.AppUi;
 import com.mira.tester.audit.El;
 import com.mira.tester.audit.Script;
+import com.mira.tester.audit.Step;
 import com.mira.tester.audit.Snapshot;
 import com.mira.tester.core.Llm;
 import com.mira.tester.core.Log;
@@ -612,6 +613,7 @@ public final class AuditTests {
         replayPreviousTests();
         sweepUntilFoundTests();
         sweepProgressBoundTests();
+        ensureStepTests();
         stopDuringSweepTests();
         wholeScreenLoopTests();
         changedNothingTests();
@@ -2845,6 +2847,78 @@ public final class AuditTests {
             ScriptedStrategy.sweepStallMs = stall;
             ScriptedStrategy.sweepCeilingMs = ceiling;
         }
+    }
+
+    /**
+     * His recovery step from 17:07: "ensure &lt;tab&gt;".
+     *
+     * A "tap back" after a pack landed on the Home feed instead of the Library grid, the next check swept five
+     * screens on Home, failed, and took nine checks after it down with it. He asked for a step that puts the app
+     * back in a section and is written so that being there already is a success, not a dead tap.
+     */
+    static void ensureStepTests() throws Exception {
+        Step one = Step.of("ensure Self-care");
+        Step two = Step.of("ensure the self-care tab");
+        ok("ensure: it is a step of its own, not a tap",
+                one.kind == Step.Kind.ENSURE && two.kind == Step.Kind.ENSURE, one.kind + "/" + two.kind);
+        ok("ensure: \"ensure the self-care tab\" asks for self-care",
+                "Self-care".equalsIgnoreCase(one.text) && "self-care".equalsIgnoreCase(two.text),
+                one.text + " / " + two.text);
+
+        // already in the section: its tab is the selected one, so nothing is tapped
+        Log.clear();
+        El chosen = el(9, "Self-care", true, false, "", 2100);
+        chosen.selected = true;
+        FakeApp app = new FakeApp().screen("Home", text(1, "Your feed", 120), chosen);
+        ScriptedStrategy s = new ScriptedStrategy(null,
+                Script.parse("ensure self-care; expect your feed"), "Example");
+        Tester t = tester(app, s);
+        t.run();
+        ok("ensure: a section the app is already in costs no tap", app.taps == 0, "taps=" + app.taps);
+        ok("ensure: the log says it was already there",
+                Log.text().contains("already in self-care, nothing to tap"), Log.text());
+        ok("ensure: the step counts as done and the case passes",
+                s.stepsDone >= 1 && s.failures.isEmpty(),
+                "done=" + s.stepsDone + " failures=" + s.failures.size());
+
+        // somewhere else: the tab is tapped once and the case carries on inside the section
+        Log.clear();
+        El bar = el(9, "Self-care", true, false, "", 2100);
+        FakeApp away = new FakeApp().screen("Home", text(1, "Your feed", 120), bar);
+        away.screen("Self-care", text(1, "Self-care", 120), text(2, "Detach mindfully", 300));
+        away.go("Home", "Self-care", "Self-care");
+        ScriptedStrategy s2 = new ScriptedStrategy(null,
+                Script.parse("ensure self-care; expect detach mindfully"), "Example");
+        Tester t2 = tester(away, s2);
+        t2.run();
+        ok("ensure: it taps the tab when the app is somewhere else", away.taps == 1, "taps=" + away.taps);
+        ok("ensure: the case carries on into the section", s2.failures.isEmpty(),
+                "failures=" + s2.failures.size() + " log=" + Log.text());
+
+        // the tab is there but the app ignores it: a success, not a dead tap
+        Log.clear();
+        El stuck = el(9, "Self-care", true, false, "", 2100);
+        FakeApp still = new FakeApp().screen("Home", text(1, "Your feed", 120), stuck);
+        ScriptedStrategy s3 = new ScriptedStrategy(null,
+                Script.parse("ensure self-care; expect your feed"), "Example");
+        Tester t3 = tester(still, s3);
+        t3.run();
+        ok("ensure: a tab that changes nothing does not fail the case", s3.failures.isEmpty(),
+                "failures=" + s3.failures.size() + " log=" + Log.text());
+        ok("ensure: it is read as already being there",
+                Log.text().contains("counts as already in self-care"), Log.text());
+
+        // no such tab on the screen at all: noted, and the case carries on
+        Log.clear();
+        FakeApp none = new FakeApp().screen("Home", text(1, "Your feed", 120));
+        ScriptedStrategy s4 = new ScriptedStrategy(null,
+                Script.parse("ensure self-care; expect your feed"), "Example");
+        Tester t4 = tester(none, s4);
+        t4.run();
+        ok("ensure: a tab that is not on the screen is noted, not failed",
+                s4.failures.isEmpty() && Log.text().contains("there is no \"self-care\" tab"),
+                "failures=" + s4.failures.size() + " log=" + Log.text());
+        ok("ensure: nothing is tapped when the tab is missing", none.taps == 0, "taps=" + none.taps);
     }
 
     /** His rule from 3:32 PM: Stop has to stop, inside a second, and the log must survive it. */
