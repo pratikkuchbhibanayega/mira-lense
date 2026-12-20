@@ -160,6 +160,34 @@ public final class ScriptedStrategy implements Strategy {
         return (long) Math.max(0, e.r - e.l) * Math.max(0, e.b - e.t);
     }
 
+    /**
+     * A tap on this element, unless it is already the chosen one.
+     *
+     * His Home tap: he was already on Home, the tab was already selected, so tapping it changed nothing and the
+     * step failed after three attempts. A control that is already selected or ticked has nothing to do: the step
+     * counts as done and says so, instead of tapping a thing that is already in the state the step asked for.
+     */
+    /** True when the step in front of Mira was counted done because its control is already chosen. */
+    private boolean countedAlready;
+
+    private AppMap.Action tapOrDone(El e, Snapshot now) {
+        if (e != null && (e.selected || e.checked)) {
+            String name = e.label().length() == 0 ? "this control" : "\"" + e.label() + "\"";
+            Log.add("script: step " + Steps.actionAt(script, step) + " (" + name + ") is already selected, so "
+                    + "there is nothing to tap: it counts as done");
+            markLine(step);
+            stepsDone++;
+            step++;
+            attempts = 0;
+            scrolls = 0;
+            sweep = 0;
+            retried = false;
+            countedAlready = true;
+            return null;
+        }
+        return tap(e, now);
+    }
+
     /** A tap on this element, grounded on the read it came from. */
     private static AppMap.Action tap(El e, Snapshot now) {
         AppMap.Action a = new AppMap.Action("tap", e.index, e.label(), "");
@@ -338,6 +366,12 @@ public final class ScriptedStrategy implements Strategy {
         }
         Step s = Step.of(currentStep());
         AppMap.Action direct = s.kind == Step.Kind.TYPE ? matchField(here, now, s) : matchTap(here, now, s);
+        if (direct == null && countedAlready) {
+            // The step was counted done because its control is already chosen. That is a success, not a miss:
+            // it must go straight back to the loop, not fall through to "nothing on this screen matches".
+            countedAlready = false;
+            return null;
+        }
         if (direct != null) {
             Log.add("script: step " + (step + 1) + " \"" + s.raw + "\" -> " + direct.words());
             pending = direct;
@@ -565,7 +599,9 @@ public final class ScriptedStrategy implements Strategy {
                 fail(now, Gate.why(best.label()), false);
                 return null;
             }
-            return tap(best, now);
+            AppMap.Action chosenTap = tapOrDone(best, now);
+            if (chosenTap == null && countedAlready) return null;
+            return chosenTap;
         }
         // A step that asks for the arrow, against a control whose own name is "Next Screen": no word is shared,
         // so the name is matched as an advance control. Only for a step that names an arrow or a next icon.
@@ -589,7 +625,9 @@ public final class ScriptedStrategy implements Strategy {
                     fail(now, Gate.why(byName.label()));
                     return null;
                 }
-                return tap(byName, now);
+                AppMap.Action byNameTap = tapOrDone(byName, now);
+                if (byNameTap == null && countedAlready) return null;
+                return byNameTap;
             }
         }
         // A step that says where the thing is, rather than what it says: the anchor is found by name, then the
@@ -752,7 +790,9 @@ public final class ScriptedStrategy implements Strategy {
             fail(now, Gate.why(best.label()), false);
             return null;
         }
-        return tap(best, now);
+        AppMap.Action sideTap = tapOrDone(best, now);
+        if (sideTap == null && countedAlready) return null;
+        return sideTap;
     }
 
     private AppMap.Action matchShape(Snapshot now, Step s) {
@@ -1101,6 +1141,8 @@ public final class ScriptedStrategy implements Strategy {
         if (ui == null || now == null) return;
         String here = identity(now);
         if (cannotSweep.contains(here)) return;
+        java.util.List<String> swipeShots = new java.util.ArrayList<String>();
+        java.util.List<String> swipeTexts = new java.util.ArrayList<String>();
         StringBuilder seen = new StringBuilder(words(now));
         String picture = pictureWords(now);
         if (picture.length() > 0) seen.append(' ').append(picture);
@@ -1158,6 +1200,9 @@ public final class ScriptedStrategy implements Strategy {
                 lastText = text;
                 swipes++;
                 seen.append(' ').append(text);
+                String shot = swipePicture(swipes, now.title());
+                swipeShots.add(shot);
+                swipeTexts.add(text);
                 Log.add("expect: after " + swipes + (swipes == 1 ? " swipe" : " swipes") + ", "
                         + found(seen.toString(), checks) + " of " + checks.size()
                         + " checks on this screen are found");
@@ -1177,6 +1222,7 @@ public final class ScriptedStrategy implements Strategy {
                 String p = pictureWords(top);
                 if (p.length() > 0) seen.append(' ').append(p);
                 readings.put(here, seen.toString());
+                noteEvidence(checks, now.title(), swipeShots, swipeTexts);
                 Log.add("expect: read the whole screen (" + swipes + (swipes == 1 ? " swipe" : " swipes")
                         + (why.length() == 0 ? "" : "; " + why) + "), " + seen.length()
                         + " characters, so every check on it is judged on all of it");
@@ -1201,6 +1247,37 @@ public final class ScriptedStrategy implements Strategy {
             out.add(s.text);
         }
         return out;
+    }
+
+    /** One picture per swipe, so a check the reading found can be traced to the swipe that showed it. */
+    private String swipePicture(int swipe, String title) {
+        if (tester == null || tester.shotter == null || swipe > SWIPE_PICTURES) return "";
+        try {
+            String name = tester.shotter.shot("swipe " + swipe + " of " + (title == null ? "the screen" : title),
+                    false);
+            if (name != null && name.length() > 0) {
+                Log.add("expect: swipe " + swipe + " is kept as " + name);
+                return name;
+            }
+        } catch (Exception ignored) {
+        }
+        return "";
+    }
+
+    /** Which swipe found each of this screen's checks, with that swipe's picture, for the report. */
+    private void noteEvidence(java.util.List<String> checks, String title,
+                              java.util.List<String> shots, java.util.List<String> texts) {
+        if (checks == null) return;
+        for (String check : checks) {
+            if (swipeEvidence.containsKey(check)) continue;
+            for (int i = 0; i < texts.size(); i++) {
+                if (!Step.passes(texts.get(i), check)) continue;
+                String shot = i < shots.size() ? shots.get(i) : "";
+                swipeEvidence.put(check, "swipe " + (i + 1) + " of \"" + (title == null ? "the screen" : title)
+                        + "\"" + (shot.length() == 0 ? "" : " \u00b7 picture " + shot));
+                break;
+            }
+        }
     }
 
     /** How many of the checks this screen still has to answer are in what has been read so far. */
@@ -1268,12 +1345,23 @@ public final class ScriptedStrategy implements Strategy {
     private int retryLine = -1;
     private int retryReturnTo = -1;
 
+    /** How many swipe pictures one screen may keep: enough to audit a pass, never enough to weigh a report down. */
+    private static final int SWIPE_PICTURES = 6;
+
     /** The most swipes one reading takes, so a screen that keeps growing cannot eat the run's time. */
     private static final int SWIPE_CAP = 10;
     /** The longest one screen's reading may take, wall clock: his rule, about ten seconds, not minutes. */
     private static final long SWEEP_MS = 10000;
     /** How long a swipe is given to move the page before the screen is read: the gesture is dispatched, not run. */
     private static final long SWIPE_SETTLE_MS = 450;
+
+    /**
+     * For every check the sweep satisfied: which swipe found it and the picture of that swipe.
+     *
+     * A pass that came from a reading rather than from the screen in front should be checkable by eye, not taken
+     * on trust. The report carries this line and the picture, so a false pass is visible instead of arguable.
+     */
+    public final java.util.Map<String, String> swipeEvidence = new java.util.LinkedHashMap<String, String>();
 
     /** The screen a failure hold has already been paid on, so a run of checks does not pay it per check. */
     private String heldOn = "";

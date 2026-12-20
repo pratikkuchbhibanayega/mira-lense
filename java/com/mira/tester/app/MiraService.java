@@ -319,7 +319,7 @@ public class MiraService extends AccessibilityService {
             // screenful. A fast swipe throws the list past several cards, and the cards it flew past are the
             // ones his checks then could not find.
             float from = h * 0.70f;
-            float to = from - (h / 3f);
+            float to = from - (h / 4f);          // a quarter of the screen: one screenful of a card list
             android.graphics.Path path = new android.graphics.Path();
             path.moveTo(x, from);
             path.lineTo(x, to);
@@ -330,6 +330,23 @@ public class MiraService extends AccessibilityService {
         } catch (Exception e) {
             return false;
         }
+    }
+
+    /** One step back up the page, for the return to the top of a screen that was read. */
+    public boolean scrollBackward() {
+        try {
+            List<AccessibilityWindowInfo> wins = getWindows();
+            if (wins == null) return false;
+            for (AccessibilityWindowInfo w : wins) {
+                if (w.getType() != AccessibilityWindowInfo.TYPE_APPLICATION) continue;
+                AccessibilityNodeInfo r = w.getRoot();
+                if (r == null) continue;
+                AccessibilityNodeInfo s = findScrollable(r, 0);
+                if (s != null && s.performAction(AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD)) return true;
+            }
+        } catch (Exception ignored) {
+        }
+        return false;
     }
 
     public boolean scrollForward() {

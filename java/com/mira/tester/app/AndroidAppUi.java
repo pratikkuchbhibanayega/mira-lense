@@ -260,6 +260,30 @@ public final class AndroidAppUi implements AppUi {
     }
 
     /**
+     * Back to the top of the screen, a step at a time and slowly.
+     *
+     * The return used to be a single jump, which read as the screen being thrown about. It now walks up in small
+     * steps with a pause between them, and stops as soon as a step changes nothing - which is the top.
+     */
+    public boolean toTop() {
+        try {
+            String before = null;
+            boolean moved = false;
+            for (int i = 0; i < 8; i++) {
+                if (!svc().scrollBackward()) break;
+                moved = true;
+                sleep(180);
+                String now = read().fingerprint();
+                if (now.equals(before)) break;      // nothing moved: this is the top
+                before = now;
+            }
+            return moved;
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    /**
      * A picture of the screen, for the checks that need pixels. API 30 and above only, and it needs
      * canTakeScreenshot in the accessibility config, which this app now declares. Returns null rather than
      * throwing when the phone is older, the window is protected, or the capture times out.

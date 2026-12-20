@@ -581,6 +581,18 @@ public final class MapReport {
                 // numbers match the rows he wrote.
                 b.append("   \u00b7 check ").append(passed ? "\u2713" : failed ? "\u2717" : "\u00b7")
                         .append(' ').append(Steps.checkText(stepLine)).append('\n');
+                String found = t.scriptSwipeEvidence().get(Steps.checkText(stepLine));
+                if (passed && found != null && found.length() > 0) {
+                    // A pass that came from the whole-screen reading is auditable: which swipe, and its picture.
+                    b.append("     found by reading the screen: ").append(found).append('\n');
+                    int picAt = found.indexOf("picture ");
+                    if (picAt >= 0) {
+                        String name = found.substring(picAt + "picture ".length()).trim();
+                        if (name.length() > 0) {
+                            b.append("     ").append(com.mira.tester.core.ShotMark.marker(name, false)).append('\n');
+                        }
+                    }
+                }
             } else {
                 number++;
                 String mark = passed ? "\u2713" : failed ? "\u2717" : "\u00b7";

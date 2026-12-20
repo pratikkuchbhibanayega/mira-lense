@@ -605,6 +605,8 @@ public final class AuditTests {
         sweepUntilFoundTests();
         stopDuringSweepTests();
         wholeScreenLoopTests();
+        alreadySelectedTests();
+        swipeEvidenceTests();
         drawWaitTests();
         pictureAndSafetyTests();
         wordsThenButtonsTests();
@@ -2829,6 +2831,77 @@ public final class AuditTests {
         for (int i = 0; i < 3000; i++) Log.add("a different line " + i + " " + "x".repeat(300));
         ok("log: the buffer is capped in characters as well as lines",
                 Log.text().length() <= 400000, Log.text().length() + " characters");
+    }
+
+    /** His Home tap: the tab was already selected, so tapping it changed nothing and the step failed. */
+    static void alreadySelectedTests() throws Exception {
+        Log.clear();
+        El homeTab = el(2, "Home", true, false, "", 2000);
+        homeTab.selected = true;
+        FakeApp app = new FakeApp()
+                .screen("Home", text(1, "Your feed", 120), homeTab, el(3, "Profile", true, false, "", 2050))
+                .screen("Profile", text(1, "Your profile", 120));
+        app.go("Home", "Profile", "Profile");
+        ScriptedStrategy s = new ScriptedStrategy(null, Script.parse("tap Home; tap Profile"), "Example");
+        Tester t = tester(app, s);
+        t.run();
+        ok("selected: a tap on a control that is already chosen counts as done",
+                s.failedStep.length() == 0 && s.stepsDone == 2 && "Profile".equals(app.current),
+                "failed=" + s.failedStep + " done=" + s.stepsDone + " on=" + app.current);
+        ok("selected: it is not tapped at all", app.taps == 1, "taps=" + app.taps);
+        ok("selected: the log says why it counted as done",
+                Log.text().contains("is already selected, so there is nothing to tap"), Log.text());
+
+        // a control that is not selected is still tapped
+        Log.clear();
+        El plain = el(2, "Home", true, false, "", 2000);
+        FakeApp app2 = new FakeApp()
+                .screen("Home", text(1, "Your feed", 120), plain)
+                .screen("Feed", text(1, "The feed", 120));
+        app2.go("Home", "Home", "Feed");
+        ScriptedStrategy s2 = new ScriptedStrategy(null, Script.parse("tap Home"), "Example");
+        Tester t2 = tester(app2, s2);
+        t2.run();
+        ok("selected: an unselected control is tapped as before", app2.taps == 1 && s2.failedStep.length() == 0,
+                "taps=" + app2.taps + " failed=" + s2.failedStep);
+    }
+
+    /** A pass that came from the reading must be auditable: which swipe found it, and that swipe's picture. */
+    static void swipeEvidenceTests() throws Exception {
+        Log.clear();
+        FakeApp app = new FakeApp().screen("Home", text(1, "Your feed", 120));
+        app.belowInRounds("Home",
+                new ArrayList<El>(Arrays.asList(text(2, "Detach Mindfully", 400))),
+                new ArrayList<El>(Arrays.asList(text(3, "Wrap up your day", 500))));
+        final java.util.List<String> shots = new ArrayList<String>();
+        Tester.Shotter shotter = new Tester.Shotter() {
+            public String shot(String label, boolean failed) {
+                String name = String.format(java.util.Locale.US, "%03d-pass-%s.png", shots.size(),
+                        com.mira.tester.app.Shots.slug(label));
+                shots.add(name);
+                return name;
+            }
+        };
+        ScriptedStrategy s = new ScriptedStrategy(null,
+                Script.parse("expect detach mindfully; expect wrap up your day"), "Example");
+        Tester t = tester(app, s);
+        t.shotter = shotter;
+        t.run();
+        ok("evidence: a check the reading found is traceable to a swipe",
+                s.swipeEvidence.containsKey("detach mindfully")
+                        && s.swipeEvidence.get("detach mindfully").contains("swipe 1"),
+                s.swipeEvidence.toString());
+        ok("evidence: the later card is traced to the swipe that showed it",
+                s.swipeEvidence.containsKey("wrap up your day")
+                        && s.swipeEvidence.get("wrap up your day").contains("swipe 2"),
+                s.swipeEvidence.toString());
+        ok("evidence: that swipe's picture is kept and named",
+                shots.size() >= 2 && s.swipeEvidence.get("wrap up your day").contains(".png"),
+                "shots=" + shots + " evidence=" + s.swipeEvidence);
+        String md = MapReport.build(t, "Example", true,
+                Script.parse("expect detach mindfully; expect wrap up your day"));
+        ok("evidence: the report says which swipe found it and carries the picture",
+                md.contains("found by reading the screen") && md.contains("[[shot:"), md);
     }
 
     /** A busy provider must not spend the run asleep: one or two tries, then the local path. */

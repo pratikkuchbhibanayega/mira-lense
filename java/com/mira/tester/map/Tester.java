@@ -443,6 +443,12 @@ public final class Tester {
     }
 
     /** The fingerprint of the screen in front, so a report can name the screen a run stopped on. */
+    /** For the report: which swipe found each check the whole-screen reading satisfied, and its picture. */
+    public java.util.Map<String, String> scriptSwipeEvidence() {
+        if (strategy instanceof ScriptedStrategy) return ((ScriptedStrategy) strategy).swipeEvidence;
+        return new java.util.HashMap<String, String>();
+    }
+
     public String screenHere() {
         return here;
     }
@@ -542,7 +548,7 @@ public final class Tester {
      * A device log is the only evidence of what ran, and a log that looks like an older build cannot be told
      * from an older build. This line makes the next log say which code is live, instead of leaving it a guess.
      */
-    public static final String BUILD_MARKER = "gate=value-only place=anchor expect=picture+ocr edge=clamped look=quiet age=consume-past-checks wait=still model=budget report=pictures sheet=clear cases=complex expect=forms check=soft script=quiet check=whole-screen swipe=content retry=previous sweep=until-found stop=live swipe=drag launch=guarded loop=guarded";
+    public static final String BUILD_MARKER = "gate=value-only place=anchor expect=picture+ocr edge=clamped look=quiet age=consume-past-checks wait=still model=budget report=pictures sheet=clear cases=complex expect=forms check=soft script=quiet check=whole-screen swipe=content retry=previous sweep=until-found stop=live swipe=drag launch=guarded loop=guarded selected=done swipe=evidence";
 
     public void run(boolean fresh) {
         startedAt = System.currentTimeMillis();
