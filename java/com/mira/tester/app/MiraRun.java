@@ -258,6 +258,11 @@ public final class MiraRun {
     /** Starts a fresh run, or continues the previous one when isContinue is true. */
     public synchronized void start(final Context ctx, boolean isContinue) {
         if (busy()) return;
+        // One id per run, made here, on the one path every run takes, so the sheet log always has it and can
+        // never write the same column twice for one run. A continued run keeps the id it started with.
+        if (!isContinue || runId.length() == 0) {
+            runId = com.mira.tester.map.RunIds.newId(System.currentTimeMillis());
+        }
         MiraService svc = MiraService.get();
         if (svc == null) {
             fail("Mira's accessibility service is off. Turn it on in Settings > Accessibility > Mira.",
@@ -303,8 +308,6 @@ public final class MiraRun {
             Log.add("=== continue ===");
         }
         if (!cont) synchronized (recent) { recent.clear(); }
-        // One id per run, so the sheet log can never write the same column twice for one run.
-        runId = "run-" + System.currentTimeMillis();
         state = State.RUNNING;
         status = cont ? "Continuing..." : "Starting...";
         lastError = "";
@@ -544,8 +547,10 @@ public final class MiraRun {
             }
             String thisRun = runId;
             if (thisRun == null || thisRun.length() == 0) {
-                Log.add("sheet log: not sent - this run has no id");
-                return;
+                // It cannot happen now that the id is made when the run starts, and it still must not stop a
+                // write-back: a missing id is made here rather than turning the post into a refusal.
+                thisRun = com.mira.tester.map.RunIds.newId(System.currentTimeMillis());
+                runId = thisRun;
             }
             if (com.mira.tester.map.SheetLog.alreadyWritten(Store.lastSheetRunId(ctx), thisRun)) {
                 Log.add("sheet log: already written for this run, so it is not posted again");

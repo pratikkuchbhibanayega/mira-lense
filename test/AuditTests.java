@@ -3561,6 +3561,16 @@ public final class AuditTests {
                     && bodies.size() == 2 && bodies.get(1).contains("\"row\":3")
                     && bodies.get(1).contains("\"state\":\"fail\""), mixedLine);
 
+            // the id a run starts with is the id that goes into the body, and that run is never posted twice
+            String runId = com.mira.tester.map.RunIds.newId(1766000000000L);
+            String idLine = com.mira.tester.map.SheetLog.send(url, "tok", runId, "Merged run", "now",
+                    "2 pass", clean, poster, 5000);
+            ok("sheet log: the run's own id goes into the body",
+                    idLine.startsWith("sheet log: wrote column")
+                            && bodies.get(bodies.size() - 1).contains("\"run_id\":\"" + runId + "\""), idLine);
+            ok("sheet log: the same run is refused as a duplicate",
+                    com.mira.tester.map.SheetLog.alreadyWritten(runId, runId), runId);
+
             // the script's own refusal is logged as it wrote it
             com.mira.tester.map.SheetLog.Poster refusing = new com.mira.tester.map.SheetLog.Poster() {
                 public String post(String u, String body, int timeoutMs) {
