@@ -716,7 +716,8 @@ public class MainActivity extends Activity {
         scriptBox.addView(UiKit.text(this, "Columns: Case ID, Step, Expected, and optionally Precondition. "
                 + "One row per step; rows with the same Case ID are one case. Optional columns: Type "
                 + "(Manual for a row a person does), Setup (steps run before the case), Depends on (a case that "
-                + "must pass first, run in the same session), Session (Same to carry on from the case before).",
+                + "must pass first, run in the same session), Session (Same to carry on from the case before). "
+                + "An Expected cell may list alternatives with | and use {...} for anything.",
                 11.5f, UiKit.TEXT3, false));
         LinearLayout importRow = UiKit.row(this);
         Button pickCsv = UiKit.small(this, "Choose CSV", UiKit.OUTLINE);

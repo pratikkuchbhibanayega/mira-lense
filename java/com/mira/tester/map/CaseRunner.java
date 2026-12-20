@@ -38,6 +38,8 @@ public final class CaseRunner {
         public boolean sameSession;
         /** Which script lines were carried out, for the results CSV. */
         public java.util.List<Boolean> lineDone = new java.util.ArrayList<Boolean>();
+        /** The checks that did not hold: the case carries on past them and lists them at the end. */
+        public final java.util.List<String> missing = new java.util.ArrayList<String>();
         /** The pictures this case took, by file name. */
         public java.util.List<String> shots = new java.util.ArrayList<String>();
 
@@ -133,6 +135,11 @@ public final class CaseRunner {
                 r.failedStep = s.failedStep;
                 r.failureScreen = s.failureScreen;
                 r.failureSeen = s.failureSeen;
+                for (ScriptedStrategy.Failure f : s.failures) {
+                    if (Step.of(f.step).kind == Step.Kind.EXPECT) {
+                        r.missing.add("step " + f.action + " check: \"" + f.step + "\" - " + f.reason);
+                    }
+                }
                 r.passed = s.failedStep.length() == 0 && r.stepsDone >= r.stepsTotal;
                 if (!r.passed && s.failedStep.length() > 0) {
                     Step failed = Step.of(s.failedStep);
@@ -188,8 +195,13 @@ public final class CaseRunner {
                     .append(" \u00b7 ").append(r.stepsDone).append(" of ").append(r.stepsTotal)
                     .append(r.stepsTotal == 1 ? " step" : " steps");
             if (r.notRun) b.append(" \u00b7 did not run: ").append(r.notRunWhy);
-            if (!r.passed && !r.notRun && r.failedStep.length() > 0) {
+            if (!r.passed && !r.notRun && r.failedStep.length() > 0
+                    && Step.of(r.failedStep).kind != Step.Kind.EXPECT) {
                 b.append(" \u00b7 stopped at \"").append(r.failedStep).append('"');
+            }
+            if (!r.missing.isEmpty()) {
+                b.append(" \u00b7 ").append(r.missing.size())
+                        .append(r.missing.size() == 1 ? " check missing" : " checks missing");
             }
             if (r.sameSession) b.append(" \u00b7 same session as the case before");
             String pre = r.testCase.precondition();
@@ -206,7 +218,10 @@ public final class CaseRunner {
                 anyDetail = true;
             }
             b.append("### ").append(r.testCase.id).append('\n');
-            if (r.failedStep.length() > 0) b.append("Stopped at \"").append(r.failedStep).append("\".\n");
+            if (r.failedStep.length() > 0 && Step.of(r.failedStep).kind != Step.Kind.EXPECT) {
+                b.append("Stopped at \"").append(r.failedStep).append("\".\n");
+            }
+            for (String m : r.missing) b.append("Missing \u00b7 ").append(m).append('\n');
             if (r.failureScreen.length() > 0) {
                 b.append("The screen it saw was \"").append(r.failureScreen).append("\".\n");
             }

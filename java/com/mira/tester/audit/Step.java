@@ -142,6 +142,79 @@ public final class Step {
         return showsExact(onScreen, expected) || near(onScreen, expected) != null;
     }
 
+    /**
+     * True when a screen satisfies one Expected cell.
+     *
+     * Two forms are his, and both are read here rather than in the sheet:
+     * <ul>
+     *   <li>alternatives separated by a vertical bar - "good morning|good afternoon|good evening" holds when
+     *       any one of them is on the screen;</li>
+     *   <li>{...} meaning anything at all - "good afternoon {name}" holds on "Good Afternoon, testcoir", and
+     *       "good {name}" holds on the whole greeting.</li>
+     * </ul>
+     * A cell with neither form is the plain phrase it always was, tolerance and all.
+     */
+    public static boolean passes(String onScreen, String expectedCell) {
+        if (expectedCell == null || expectedCell.trim().length() == 0) return true;
+        for (String alt : expectedCell.split("\\|")) {
+            String a = alt.trim();
+            if (a.length() == 0) continue;
+            if (hasForm(a)) {
+                if (wildcard(onScreen, a)) return true;
+            } else if (shows(onScreen, a)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** True when a cell carries either of the two forms, so the plain-phrase slack does not apply to it. */
+    public static boolean hasForm(String expectedCell) {
+        return expectedCell != null && (expectedCell.indexOf('|') >= 0 || expectedCell.indexOf('{') >= 0);
+    }
+
+    /** The alternatives a cell offers, in order. */
+    public static List<String> alternatives(String expectedCell) {
+        List<String> out = new ArrayList<String>();
+        if (expectedCell == null) return out;
+        for (String alt : expectedCell.split("\\|")) {
+            String a = alt.trim();
+            if (a.length() > 0) out.add(a);
+        }
+        return out;
+    }
+
+    /**
+     * A pattern with {...} in it: the words around the gap must be on the screen, in that order, with anything
+     * (or nothing) where the gap is. A gap at the end means the screen may carry on after the words.
+     */
+    static boolean wildcard(String onScreen, String pattern) {
+        String have = flat(onScreen);
+        int at = 0;
+        for (String part : pattern.split("\\{[^}]*\\}")) {
+            String seg = flat(part);
+            if (seg.length() == 0) continue;
+            int found = have.indexOf(seg, at);
+            if (found < 0) {
+                // a long enough piece may still be there with the reader's usual slack
+                if (seg.length() >= 6 && near(have.substring(at), seg) != null) {
+                    at = have.length();
+                    continue;
+                }
+                return false;
+            }
+            at = found + seg.length();
+        }
+        return true;
+    }
+
+    /** The screen's words as one line to search: lower case, no punctuation, single spaces. */
+    static String flat(String s) {
+        if (s == null) return "";
+        String t = s.toLowerCase(Locale.US).replaceAll("[^a-z0-9]+", " ").trim();
+        return t;
+    }
+
     /** The same question without the reader's tolerance: the words are there, character for character. */
     public static boolean showsExact(String onScreen, String expected) {
         if (expected == null || expected.trim().length() == 0) return true;

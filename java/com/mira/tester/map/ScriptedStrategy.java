@@ -196,29 +196,38 @@ public final class ScriptedStrategy implements Strategy {
             Step s = Step.of(script.step(step));
             if (s.kind != Step.Kind.EXPECT) break;
             String onScreen = words(now);
-            boolean held = Step.showsExact(onScreen, s.text);
+            boolean held = Step.passes(onScreen, s.text);
+            if (held && !Step.hasForm(s.text) && !Step.showsExact(onScreen, s.text)) {
+                // It held, and only with the reader's slack: say how much, so the tolerance is seen not felt.
+                Step.Near slack = Step.near(onScreen, s.text);
+                if (slack != null) {
+                    Log.add("expect: the tree says \"" + slack.found + "\" which matches \"" + s.text
+                            + "\" with " + slack.distance + " character(s) of difference");
+                }
+            }
             if (!held) {
                 // The words can be on the screen and not in the tree: a screen drawn in a way accessibility
                 // cannot see still has its text on it, and the picture reader already proved on his phone that
                 // it can read it. So an expectation falls back to the picture the same way a tap does.
                 String picture = pictureWords(now);
-                if (picture.length() > 0 && Step.showsExact(picture, s.text)) {
-                    Log.add("expect: \"" + s.text + "\" is not in the tree, but the picture shows it");
+                if (picture.length() > 0 && Step.passes(picture, s.text)) {
                     held = true;
-                } else if (picture.length() > 0) {
-                    // A reader misreads a glyph now and then: a capital I as a lowercase l, an O as a zero. The
-                    // match is allowed about one character in eight, and the log says how much slack was used so
-                    // the tolerance can be seen rather than felt.
-                    Step.Near near = Step.near(picture, s.text);
-                    if (near != null) {
-                        Log.add("expect: the picture says \"" + near.found + "\" which matches \"" + s.text
-                                + "\" with " + near.distance + " character(s) of difference (up to "
-                                + near.tolerance + " allowed)");
-                        held = true;
+                    if (!Step.hasForm(s.text) && !Step.showsExact(picture, s.text)) {
+                        // A reader misreads a glyph now and then: a capital I as a lowercase l, an O as a zero.
+                        // The match is allowed about one character in eight, and the log says how much slack was
+                        // used so the tolerance can be seen rather than felt.
+                        Step.Near near = Step.near(picture, s.text);
+                        if (near != null) {
+                            Log.add("expect: the picture says \"" + near.found + "\" which matches \"" + s.text
+                                    + "\" with " + near.distance + " character(s) of difference (up to "
+                                    + near.tolerance + " allowed)");
+                        }
+                    } else {
+                        Log.add("expect: \"" + s.text + "\" is not in the tree, but the picture shows it");
                     }
                 }
             }
-            if (!held) {
+            if (!held && !Step.hasForm(s.text)) {
                 Step.Near near = Step.near(onScreen, s.text);
                 if (near != null) {
                     Log.add("expect: the tree says \"" + near.found + "\" which matches \"" + s.text
@@ -237,7 +246,26 @@ public final class ScriptedStrategy implements Strategy {
                 retried = false;
                 continue;
             }
-            fail(now, "the screen does not show \"" + s.text + "\"");
+            // A check is a look at the screen, and the words may be below the fold: sweep before calling it
+            // missing, exactly as a tap does before giving up on a control.
+            if (canScroll(now) && sweep < 4) {
+                sweep++;
+                if (sweep <= 2) {
+                    Log.add("expect: \"" + s.text + "\" is not on screen yet, so Mira scrolls down to look ("
+                            + sweep + " of 2)");
+                    return new AppMap.Action("scroll", -1, "", "looking down the screen for this text");
+                }
+                if (sweep == 3) {
+                    Log.add("expect: still no \"" + s.text + "\", so Mira goes back to the top");
+                    return new AppMap.Action("totop", -1, "", "back to the top of the screen");
+                }
+                Log.add("expect: still no \"" + s.text + "\", so Mira looks sideways");
+                return new AppMap.Action("sideways", -1, "", "looking across the screen");
+            }
+            // A check that does not hold is recorded and the run carries on: a missing line is one fact about
+            // the screen, and the steps after it are still worth testing. Only a failed action stops the case,
+            // because everything after it would run in a state nobody planned.
+            failCheck(now, "the screen does not show \"" + s.text + "\"");
             return null;
         }
         if (step >= script.size()) {
@@ -868,10 +896,19 @@ public final class ScriptedStrategy implements Strategy {
      * is there now, because a screen that was still moving was never evidence that the step had failed.
      */
     private void fail(Snapshot now, String why) {
-        fail(now, why, true);
+        fail(now, why, true, true);
     }
 
     private void fail(Snapshot now, String why, boolean hold) {
+        fail(now, why, hold, true);
+    }
+
+    /** A check that did not hold: recorded, reported, and the run carries on to the next line. */
+    private void failCheck(Snapshot now, String why) {
+        fail(now, why, true, false);
+    }
+
+    private void fail(Snapshot now, String why, boolean hold, boolean blocking) {
         if (hold && stiller != null) {
             Snapshot still;
             try {
@@ -890,7 +927,7 @@ public final class ScriptedStrategy implements Strategy {
         int action = Steps.actionAt(script, step);
         String screen = now == null ? "" : now.title();
         failures.add(new Failure(step, action, words, why, screen));
-        if (blockedStep == 0) {
+        if (blocking && blockedStep == 0) {
             blockedStep = action;
             blockedWords = words;
             blockedFingerprint = now == null ? "" : now.fingerprint();
@@ -914,7 +951,8 @@ public final class ScriptedStrategy implements Strategy {
         // Carry on. A step that cannot be carried out is one fact about the flow, not the end of the run: the
         // steps after it may still run, and the report says which passed. Steps that depended on this one will
         // fail too, and the report says when a failure follows a failure directly.
-        Log.add("script: step " + action + " failed - " + why + " (carrying on to the next step)");
+        Log.add("script: " + (blocking ? "step " : "check ") + action + " failed - " + why
+                + (blocking ? " (carrying on to the next step)" : " (carrying on: a check does not stop the case)"));
         step++;
         attempts = 0;
         scrolls = 0;

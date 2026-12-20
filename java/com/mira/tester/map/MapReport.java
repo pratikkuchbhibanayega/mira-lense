@@ -618,23 +618,44 @@ public final class MapReport {
         }
         if (total == 0) b.append("(no steps were written)\n");
         if (!fails.isEmpty()) {
-            ScriptedStrategy.Failure first = fails.get(0);
-            if (t.scriptBlockedStep() > 0) {
-                b.append("\n").append("The run could not get past step ").append(t.scriptBlockedStep())
-                        .append(" (\"").append(t.scriptBlockedWords()).append("\"): the screen did not change "
-                                + "after it, so the steps after it were never attempted and are marked not "
-                                + "reached, not failed.\n");
+            // A failed action stops the case; a failed check does not. The two are reported apart, because
+            // "it could not get past this" and "this was not on the screen" call for different work.
+            ScriptedStrategy.Failure firstAction = null;
+            java.util.List<ScriptedStrategy.Failure> missing = new java.util.ArrayList<ScriptedStrategy.Failure>();
+            for (ScriptedStrategy.Failure f : fails) {
+                if (Step.of(f.step).kind == Step.Kind.EXPECT) missing.add(f);
+                else if (firstAction == null) firstAction = f;
             }
-            b.append("\n").append("## The first step that failed\n");
-            b.append("Step ").append(first.action).append(": \"").append(first.step).append("\"\n");
-            b.append("Why: ").append(first.reason).append('\n');
-            if (first.screen.length() > 0) b.append("On the screen: \"").append(first.screen).append("\"\n");
-            java.util.List<String> controls = failingTexts(t);
-            if (!controls.isEmpty()) {
-                b.append("What was on it:\n");
-                for (String line : controls) b.append("\u00b7 ").append(line).append('\n');
+            if (firstAction != null) {
+                if (t.scriptBlockedStep() > 0) {
+                    b.append("\n").append("The run could not get past step ").append(t.scriptBlockedStep())
+                            .append(" (\"").append(t.scriptBlockedWords()).append("\"): the screen did not change "
+                                    + "after it, so the steps after it were never attempted and are marked not "
+                                    + "reached, not failed.\n");
+                }
+                b.append("\n").append("## The first step that failed\n");
+                b.append("Step ").append(firstAction.action).append(": \"").append(firstAction.step).append("\"\n");
+                b.append("Why: ").append(firstAction.reason).append('\n');
+                if (firstAction.screen.length() > 0) {
+                    b.append("On the screen: \"").append(firstAction.screen).append("\"\n");
+                }
+                java.util.List<String> controls = failingTexts(t);
+                if (!controls.isEmpty()) {
+                    b.append("What was on it:\n");
+                    for (String line : controls) b.append("\u00b7 ").append(line).append('\n');
+                }
+                b.append('\n');
             }
-            b.append('\n');
+            if (!missing.isEmpty()) {
+                b.append("\n").append("## What was missing\n");
+                b.append("Every check the screen did not answer, in the order the run met them. The steps after "
+                        + "each one still ran: a check is a look at the screen, not a door.\n\n");
+                for (ScriptedStrategy.Failure f : missing) {
+                    b.append("- step ").append(f.action).append(" check: \"").append(f.step).append("\" \u00b7 ")
+                            .append(f.reason).append('\n');
+                }
+                b.append('\n');
+            }
         }
         if ("script_unreadable".equals(kind)) {
             b.append("\n").append("What this means: the screen was in front of Mira and accessibility returned "

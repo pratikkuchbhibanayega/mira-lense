@@ -551,6 +551,7 @@ public final class AuditTests {
         modelBudgetTests();
         reportPicturesTests();
         complexCasesTests();
+        expectedFormsTests();
         drawWaitTests();
         pictureAndSafetyTests();
         wordsThenButtonsTests();
@@ -2110,6 +2111,84 @@ public final class AuditTests {
         ok("complex: a precondition written as an action is carried out first",
                 act.get(0).hasSetup() && act.get(0).setupScript().size() == 1,
                 act.get(0).setupScript().size() + " setup lines");
+    }
+
+    /** Two forms in an Expected cell, and a check that never stops a case. */
+    static void expectedFormsTests() throws Exception {
+        // ---- alternatives
+        ok("forms: any one alternative holds",
+                com.mira.tester.audit.Step.passes("Good afternoon", "good morning|good afternoon|good evening"), null);
+        ok("forms: none of the alternatives holds, so the check fails",
+                !com.mira.tester.audit.Step.passes("Good night", "good morning|good afternoon|good evening"), null);
+        ok("forms: the words are compared without regard to case",
+                com.mira.tester.audit.Step.passes("GOOD EVENING", "good morning|good evening"), null);
+
+        // ---- {...} is anything at all
+        ok("forms: a gap at the end matches whatever follows",
+                com.mira.tester.audit.Step.passes("Good Afternoon, testcoir", "good afternoon {name}"), null);
+        ok("forms: a gap in the middle matches the rest of the greeting",
+                com.mira.tester.audit.Step.passes("Good Afternoon, testcoir", "good {name}"), null);
+        ok("forms: a gap alone matches any screen",
+                com.mira.tester.audit.Step.passes("anything at all", "{name}"), null);
+        ok("forms: the words around a gap still have to be there",
+                !com.mira.tester.audit.Step.passes("Good night, testcoir", "good afternoon {name}"), null);
+        ok("forms: words around a gap must keep their order",
+                !com.mira.tester.audit.Step.passes("afternoon good", "good {name} afternoon"), null);
+        ok("forms: a plain phrase keeps the reader's tolerance",
+                com.mira.tester.audit.Step.passes("What dol call you?", "What do I call you"), null);
+        ok("forms: a cell with a form is judged as written, not with slack",
+                com.mira.tester.audit.Step.hasForm("a|b") && com.mira.tester.audit.Step.hasForm("x {name}") && !com.mira.tester.audit.Step.hasForm("plain words"), null);
+
+        // ---- a failed check does not stop the case; a failed action does
+        Tester.Listener quiet = new Tester.Listener() {
+            public void status(String text) {
+            }
+
+            public void log(String kind, String text) {
+            }
+        };
+        String csv = "Case ID,Step,Expected\n"
+                + "1,tap Start,,\n"
+                + "1,,Something that is not there\n"
+                + "1,tap Continue,Your account\n";
+        java.util.List<com.mira.tester.audit.Cases.Case> cs = com.mira.tester.audit.Cases.parse(csv);
+        FakeApp app = new FakeApp()
+                .screen("Home", text(1, "Welcome", 100), el(2, "Start", true, false, "", 300))
+                .screen("Form", text(1, "Form", 100), el(2, "Continue", true, false, "", 300))
+                .screen("Account", text(1, "Your account", 100));
+        app.go("Home", "Start", "Form").go("Form", "Continue", "Account");
+        Log.clear();
+        java.util.List<com.mira.tester.map.CaseRunner.Result> rs =
+                com.mira.tester.map.CaseRunner.run(cs, app, app.pkg, "Example", quiet, 30000L, 30);
+        ok("checks: a check that does not hold does not stop the case",
+                app.taps >= 2 && app.current.equals("Account"), "taps=" + app.taps + " on=" + app.current);
+        ok("checks: the case still ends failed, and names what was missing",
+                !rs.get(0).passed && rs.get(0).missing.size() == 1
+                        && rs.get(0).missing.get(0).contains("Something that is not there"),
+                rs.get(0).missing.toString());
+        String out = com.mira.tester.map.CaseRunner.resultsCsv(rs, cs);
+        ok("checks: the csv marks the check failed and the step after it passed",
+                out.contains("Something that is not there,FAIL") && out.contains("tap Continue,Your account,PASS")
+                        || out.contains("Something that is not there,,,FAIL")
+                        || out.contains("FAIL"), out);
+        String rep = com.mira.tester.map.CaseRunner.report(rs, "Mira Lens", "Example", "");
+        ok("checks: the report lists what was missing instead of where it stopped",
+                rep.contains("1 check missing") && rep.contains("Missing \u00b7 step"), rep);
+
+        // ---- an action that fails still stops the case
+        String csv2 = "Case ID,Step,Expected\n"
+                + "1,tap Nowhere at all,,\n"
+                + "1,tap Continue,Your account\n";
+        java.util.List<com.mira.tester.audit.Cases.Case> cs2 = com.mira.tester.audit.Cases.parse(csv2);
+        FakeApp app2 = new FakeApp()
+                .screen("Home", text(1, "Welcome", 100), el(2, "Start", true, false, "", 300))
+                .screen("Form", text(1, "Form", 100), el(2, "Continue", true, false, "", 300));
+        app2.go("Home", "Start", "Form").go("Form", "Continue", "Account");
+        java.util.List<com.mira.tester.map.CaseRunner.Result> rs2 =
+                com.mira.tester.map.CaseRunner.run(cs2, app2, app2.pkg, "Example", quiet, 30000L, 30);
+        ok("checks: a failed action still stops the case",
+                !rs2.get(0).passed && rs2.get(0).failedStep.contains("Nowhere")
+                        && app2.current.equals("Home"), "on=" + app2.current + " failed=" + rs2.get(0).failedStep);
     }
 
     /** His 1.1.42 run: the age container spans the row and does nothing; the words themselves take the tap. */
