@@ -329,6 +329,14 @@ public final class AuditTests {
         final Map<String, List<El>> belowFold = new LinkedHashMap<String, List<El>>();
         final java.util.Set<String> revealed = new java.util.HashSet<String>();
 
+        /** Content that arrives a round at a time, one round per scroll, as a long feed does. */
+        final Map<String, java.util.List<List<El>>> belowRounds = new LinkedHashMap<String, java.util.List<List<El>>>();
+
+        FakeApp belowInRounds(String screen, List<El>... rounds) {
+            belowRounds.put(screen, new ArrayList<List<El>>(Arrays.asList(rounds)));
+            return this;
+        }
+
         FakeApp below(String screen, El... els) {
             belowFold.put(screen, new ArrayList<El>(Arrays.asList(els)));
             return this;
@@ -352,6 +360,11 @@ public final class AuditTests {
             if (scrollGoesTo.length() > 0 && screens.containsKey(scrollGoesTo)) {
                 history.push(current);          // a tab tap is a navigation, so back can come back
                 current = scrollGoesTo;
+                return true;
+            }
+            java.util.List<List<El>> rounds = belowRounds.get(current);
+            if (rounds != null && !rounds.isEmpty()) {
+                screens.get(current).addAll(rounds.remove(0));
                 return true;
             }
             List<El> more = belowFold.get(current);
@@ -580,6 +593,7 @@ public final class AuditTests {
         wholeScreenCheckTests();
         swipeNavigationTests();
         replayPreviousTests();
+        sweepUntilFoundTests();
         drawWaitTests();
         pictureAndSafetyTests();
         wordsThenButtonsTests();
@@ -2700,6 +2714,39 @@ public final class AuditTests {
         int mentions = Log.text().split("once more", -1).length - 1;
         ok("replay: the retry is not a loop", mentions <= 2,
                 mentions + " mentions of once more: " + Log.text());
+    }
+
+    /** His rule from 2:58 PM: keep reading while a check is still missing, not one swipe and stop. */
+    static void sweepUntilFoundTests() throws Exception {
+        Log.clear();
+        FakeApp app = new FakeApp()
+                .screen("Home", text(1, "Your feed", 120), text(2, "Detach Mindfully", 300));
+        app.belowInRounds("Home",
+                new ArrayList<El>(Arrays.asList(text(3, "Wrap up your day", 400))),
+                new ArrayList<El>(Arrays.asList(text(4, "Recommended Tools", 500))),
+                new ArrayList<El>(Arrays.asList(text(5, "Night at sea under the stars", 600))));
+        ScriptedStrategy s = new ScriptedStrategy(null,
+                Script.parse("expect your feed; expect detach mindfully; expect wrap up your day; "
+                        + "expect recommended tools; expect night at sea under the stars"), "Example");
+        Tester t = tester(app, s);
+        t.run();
+        ok("sweep: it keeps reading while a check is still missing", s.failures.isEmpty(),
+                "failures=" + s.failures.size() + " scrolls=" + app.scrolls + " log=" + Log.text());
+        ok("sweep: it took more than one swipe to reach the last card", app.scrolls >= 3,
+                "scrolls=" + app.scrolls);
+        ok("sweep: it stops when every check on the screen is found",
+                Log.text().contains("every check on this screen was found"), Log.text());
+
+        // a screen with nothing below it stops after two unchanged swipes, not one
+        Log.clear();
+        FakeApp flat = new FakeApp().screen("Home", text(1, "Your feed", 120));
+        ScriptedStrategy s2 = new ScriptedStrategy(null, Script.parse("expect a card that is not there"),
+                "Example");
+        Tester t2 = tester(flat, s2);
+        t2.run();
+        ok("sweep: one unchanged swipe is not enough to stop, two are",
+                flat.scrolls == 2 && Log.text().contains("two swipes in a row showed nothing new"),
+                "scrolls=" + flat.scrolls + " log=" + Log.text());
     }
 
     /** A busy provider must not spend the run asleep: one or two tries, then the local path. */

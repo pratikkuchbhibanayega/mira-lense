@@ -273,7 +273,7 @@ public final class ScriptedStrategy implements Strategy {
                         + "screen shows it");
                 held = true;
             } else if (reading == null && !cannotSweep.contains(whole)) {
-                sweepWholeScreen(now);
+                sweepWholeScreen(now, checksFromHere());
                 if (readings.containsKey(whole) || cannotSweep.contains(whole)) {
                     // read it back at the top of the screen, and judge this check against everything it showed
                     continue;
@@ -439,8 +439,17 @@ public final class ScriptedStrategy implements Strategy {
         if (key.equals(pictureFor)) return pictureText;
         pictureFor = key;
         pictureText = "";
+        // The platform rate-limits screenshots, and a burst of them is what a hang looks like from the outside:
+        // one more try after a short wait, rather than a screenshot straight after a screenshot.
+        if (System.currentTimeMillis() - lastPictureAt < PICTURE_GAP_MS) settle(PICTURE_GAP_MS / 2);
+        lastPictureAt = System.currentTimeMillis();
         try {
             java.util.List<Seen> seen = eye.look();
+            if ((seen == null || seen.isEmpty()) && System.currentTimeMillis() - lastPictureAt < PICTURE_GAP_MS) {
+                settle(PICTURE_GAP_MS);
+                lastPictureAt = System.currentTimeMillis();
+                seen = eye.look();
+            }
             if (seen == null || seen.isEmpty()) {
                 Log.add("expect: the tree does not carry these words and the picture could not be read");
                 return "";
@@ -1062,7 +1071,7 @@ public final class ScriptedStrategy implements Strategy {
      * because a tap can reveal something new. If a swipe moves the app instead of the screen, the reading is
      * abandoned and the check is judged on what is in front, rather than on another screen's words.
      */
-    private void sweepWholeScreen(Snapshot now) {
+    private void sweepWholeScreen(Snapshot now, java.util.List<String> checks) {
         if (ui == null || now == null) return;
         String here = identity(now);
         if (cannotSweep.contains(here)) return;
@@ -1071,24 +1080,33 @@ public final class ScriptedStrategy implements Strategy {
         if (picture.length() > 0) seen.append(' ').append(picture);
         String lastText = words(now);
         int swipes = 0;
+        int unchanged = 0;
         String why = "";
+        long startedAt = System.currentTimeMillis();
         try {
             // How far a screen scrolls is measured, not assumed: the accessibility "scrollable" flag is only a
             // hint and his feed's list does not set it. Swipe inside the content and compare: new words mean it
             // scrolls, the same words mean it does not, a new screen means the swipe was wrong and is undone.
+            // It stops when every check this screen still has to answer is in what has been read, or when two
+            // swipes in a row show nothing new - one unchanged swipe can happen in the middle of a card, with
+            // more of the same card underneath it.
             while (swipes < SWIPE_CAP) {
+                if (System.currentTimeMillis() - startedAt > SWEEP_MS) {
+                    why = "the reading took longer than " + (SWEEP_MS / 1000) + " s";
+                    break;
+                }
                 if (!ui.scroll()) {
                     why = "the screen would not take a swipe";
                     break;
                 }
+                // The gesture is dispatched, not performed: read after it has had time to move the page.
+                settle(SWIPE_SETTLE_MS);
                 Snapshot s = ui.read();
                 if (s == null) {
                     why = "the screen could not be read after a swipe";
                     break;
                 }
                 if (!identity(s).equals(here)) {
-                    // The swipe moved the app instead of the page. Put it back, and never judge a check from
-                    // another screen's words.
                     boolean restored = restoreTo(here);
                     cannotSweep.add(here);
                     Log.add("expect: the swipe moved the app to another screen (\"" + s.title() + "\") instead of "
@@ -1099,20 +1117,30 @@ public final class ScriptedStrategy implements Strategy {
                 }
                 String text = words(s);
                 if (text.equals(lastText)) {
-                    why = "the next swipe changed nothing";
-                    break;
+                    unchanged++;
+                    if (unchanged >= 2) {
+                        why = "two swipes in a row showed nothing new";
+                        break;
+                    }
+                    continue;
                 }
+                unchanged = 0;
                 lastText = text;
                 swipes++;
                 seen.append(' ').append(text);
-                String p = pictureWords(s);
-                if (p.length() > 0) seen.append(' ').append(p);
+                if (allFound(seen.toString(), checks)) {
+                    why = "every check on this screen was found";
+                    break;
+                }
             }
             if (why.length() == 0 && swipes >= SWIPE_CAP) why = "the cap of " + SWIPE_CAP + " swipes was reached";
             ui.toTop();
+            settle(SWIPE_SETTLE_MS);
             Snapshot top = ui.read();
             if (top != null && identity(top).equals(here)) {
                 seen.append(' ').append(words(top));
+                String p = pictureWords(top);
+                if (p.length() > 0) seen.append(' ').append(p);
                 readings.put(here, seen.toString());
                 Log.add("expect: read the whole screen (" + swipes + (swipes == 1 ? " swipe" : " swipes")
                         + (why.length() == 0 ? "" : "; " + why) + "), " + seen.length()
@@ -1126,6 +1154,38 @@ public final class ScriptedStrategy implements Strategy {
         } catch (Exception e) {
             Log.add("expect: the whole screen could not be read (" + (e.getMessage() == null ? e.toString()
                     : e.getMessage()) + "), so the check is judged on what is in front");
+        }
+    }
+
+    /** The checks in a row from here: the ones this screen has to answer. */
+    private java.util.List<String> checksFromHere() {
+        java.util.List<String> out = new java.util.ArrayList<String>();
+        for (int i = step; i < script.size(); i++) {
+            Step s = Step.of(script.step(i));
+            if (s.kind != Step.Kind.EXPECT) break;
+            out.add(s.text);
+        }
+        return out;
+    }
+
+    /** True when every check this screen still has to answer is in what has been read so far. */
+    private static boolean allFound(String read, java.util.List<String> checks) {
+        if (checks == null || checks.isEmpty()) return false;
+        for (String c : checks) if (!Step.passes(read, c)) return false;
+        return true;
+    }
+
+    /** When a picture was last read, so screenshots are not taken back to back. */
+    private long lastPictureAt = 0;
+    /** The least time between two screenshots, because the platform rate-limits them. */
+    private static final long PICTURE_GAP_MS = 700;
+
+    /** A short wait, so a dispatched gesture has time to move the page before the screen is read. */
+    private static void settle(long ms) {
+        try {
+            Thread.sleep(ms);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
         }
     }
 
@@ -1155,7 +1215,11 @@ public final class ScriptedStrategy implements Strategy {
     private int retryReturnTo = -1;
 
     /** The most swipes one reading takes, so a screen that keeps growing cannot eat the run's time. */
-    private static final int SWIPE_CAP = 6;
+    private static final int SWIPE_CAP = 10;
+    /** The longest one reading may take, wall clock, whatever the screen does. */
+    private static final long SWEEP_MS = 20000;
+    /** How long a swipe is given to move the page before the screen is read: the gesture is dispatched, not run. */
+    private static final long SWIPE_SETTLE_MS = 450;
 
     /** The screen a failure hold has already been paid on, so a run of checks does not pay it per check. */
     private String heldOn = "";
