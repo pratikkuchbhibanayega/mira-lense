@@ -943,17 +943,11 @@ public final class ScriptedStrategy implements Strategy {
             // failure. The control is already in its final state (a bottom bar tab, a chosen card, a switch that
             // was already on), or the app ignored it - either way the checks after it decide the case, and the
             // report keeps the note so a later failure can be read as the consequence of this tap.
-            Log.add("script: the \"" + lastActionWords + "\" tap changed nothing, so it counts as done and the run "
-                    + "carries on; the checks after it decide the case");
+            // His call, twice over, and the second one stands: a tap that changes nothing IS a failure. The note
+            // is kept so a check that fails after it can be read as its consequence, but the step itself fails.
+            Log.add("script: the \"" + lastActionWords + "\" tap changed nothing after three attempts");
             changedNothing.add(Steps.actionAt(script, step) + "|" + lastActionWords);
-            markLine(step);
-            stepsDone++;
-            step++;
-            attempts = 0;
-            scrolls = 0;
-            sweep = 0;
-            retried = false;
-            retryUsed = false;
+            fail(null, "the screen did not change after the control was used, three times");
             return;
         }
     }

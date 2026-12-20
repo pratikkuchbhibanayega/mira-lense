@@ -1264,8 +1264,9 @@ public final class AuditTests {
         ok("retry: the second attempt is grounded on a fresh read, and the log says so",
                 Log.text().contains("re-grounding it once"), null);
         ok("retry: the third attempt is the repeat, and the log says so", Log.text().contains("once more"), null);
-        ok("retry: a tap that changed nothing three times is not a failure any more", !retry.anyFailed()
-                        && Log.text().contains("tap changed nothing"), Log.text());
+        ok("retry: a tap that changed nothing three times is a failure again", retry.anyFailed()
+                        && retry.failures.get(0).reason.contains("three times"),
+                retry.anyFailed() ? retry.failures.get(0).reason : "no failure");
 
         // 4. a stale element is never tapped
         FakeApp stale = new FakeApp().screen("Home", text(1, "Welcome", 150),
@@ -2884,12 +2885,12 @@ public final class AuditTests {
         s.setEye(app.eye());
         Tester t = tester(app, s);
         t.run();
-        ok("tap: a tap that changes nothing is not a failure", s.failures.isEmpty(),
-                "failures=" + s.failures.size() + " failed=" + s.failedStep);
-        ok("tap: it is noted, and the run carries on", Log.text().contains("tap changed nothing")
-                && s.stepsDone >= 2, "done=" + s.stepsDone + " log=" + Log.text());
+        ok("tap: a tap that changes nothing is a failure again, after three attempts", !s.failures.isEmpty()
+                        && s.failures.get(0).reason.contains("three times"),
+                "failures=" + s.failures.size() + " " + (s.failures.isEmpty() ? "" : s.failures.get(0).reason));
+        ok("tap: it is still noted", Log.text().contains("tap changed nothing"), Log.text());
         ok("tap: it is still tried three times at most", app.taps == 3, "taps=" + app.taps);
-        ok("tap: the checks after it decide the case", "Home".equals(app.current), "on=" + app.current);
+        ok("tap: the checks after it still run", "Home".equals(app.current), "on=" + app.current);
 
         // and the report links a failed check to the tap that changed nothing before it
         Log.clear();
