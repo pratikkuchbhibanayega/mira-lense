@@ -44,7 +44,7 @@ public class MainActivity extends Activity {
     public static String VERSION = "?";
 
     private EditText purpose, persona, extra, questions, maxTurns, settle, key, base, model;
-    private EditText scriptField, exploreMinutes, exploreActions;
+    private EditText scriptField, exploreMinutes, exploreActions, sheetUrl, sheetToken;
     /** The imported test-case sheet: its link box and the one line that says what was imported. */
     private EditText caseLink;
     private TextView casesInfo;
@@ -124,6 +124,8 @@ public class MainActivity extends Activity {
     }
 
     private void save() {
+        if (sheetUrl != null) Store.saveSheetLogUrl(this, sheetUrl.getText().toString());
+        if (sheetToken != null) Store.saveSheetLogToken(this, sheetToken.getText().toString());
         boolean lens = Flavor.isLens(this);
         java.util.Map<String, String> values = new java.util.LinkedHashMap<String, String>();
         for (java.util.Map.Entry<String, EditText> e : boxes.entrySet()) {
@@ -787,6 +789,18 @@ public class MainActivity extends Activity {
         scriptBox.addView(caseLink);
         casesInfo = UiKit.text(this, "", 11.5f, UiKit.TEXT3, false);
         scriptBox.addView(casesInfo);
+        // Where a sheet run writes its results back: his Apps Script does the writing and the colouring, the
+        // app only posts. Empty means no write-back, and nothing is ever posted anywhere by default.
+        scriptBox.addView(UiKit.label(this, "Write results back to the sheet"));
+        scriptBox.addView(UiKit.text(this, "Optional. Paste the web app URL from your Apps Script, and the token "
+                + "you set in it. Each sheet run adds one dated column: green pass, red fail, yellow not reached.",
+                11.5f, UiKit.TEXT3, false));
+        sheetUrl = UiKit.field(this, Store.sheetLogUrl(this), 1, false, false);
+        sheetUrl.setHint("https://script.google.com/.../exec");
+        scriptBox.addView(sheetUrl);
+        sheetToken = UiKit.field(this, Store.sheetLogToken(this), 1, false, false);
+        sheetToken.setHint("the token your script checks");
+        scriptBox.addView(sheetToken);
         modeCard.addView(scriptBox);
         if (Flavor.appModesAvailable(this) || !Flavor.chatAvailable(this)) {
             root.addView(modeCard, UiKit.full(this, UiKit.S4));

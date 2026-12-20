@@ -94,6 +94,26 @@ public final class Store {
                 key == null ? "" : key.trim()).apply();
     }
 
+    /** Where a sheet run posts its results, and the token his Apps Script expects. Empty means no write-back. */
+    public static String sheetLogUrl(Context c) { return prefs(c).getString("sheetLogUrl", ""); }
+
+    public static void saveSheetLogUrl(Context c, String url) {
+        prefs(c).edit().putString("sheetLogUrl", url == null ? "" : url.trim()).apply();
+    }
+
+    public static String sheetLogToken(Context c) { return prefs(c).getString("sheetLogToken", ""); }
+
+    public static void saveSheetLogToken(Context c, String token) {
+        prefs(c).edit().putString("sheetLogToken", token == null ? "" : token.trim()).apply();
+    }
+
+    /** The last run already written back, so one run never writes its column twice. */
+    public static String lastSheetRunId(Context c) { return prefs(c).getString("lastSheetRunId", ""); }
+
+    public static void saveLastSheetRunId(Context c, String runId) {
+        prefs(c).edit().putString("lastSheetRunId", runId == null ? "" : runId).apply();
+    }
+
     public static String mode(Context c) { return prefs(c).getString("mode", "chat"); }
 
     public static String script(Context c) { return prefs(c).getString("script", ""); }

@@ -693,6 +693,7 @@ public final class AuditTests {
         backArrowTests();
         caseSummaryTests();
         timeBudgetReportTests();
+        sheetLogTests();
         stopDuringSweepTests();
         wholeScreenLoopTests();
         changedNothingTests();
@@ -3457,6 +3458,136 @@ public final class AuditTests {
         ok("budget: the report says the clock stopped it, not the app",
                 md.contains("stopped at the time budget, on step") && md.contains("25 minute run finished")
                         && md.contains("not failures of the app"), md.split("\n")[3]);
+    }
+
+    /**
+     * His write-back: every sheet run posts its results once, against the spreadsheet rows it came from, and a
+     * dead script can never break a run. Proven against a local stub that speaks the same contract.
+     */
+    static void sheetLogTests() throws Exception {
+        String csv = "Case ID,Step,Expected\n"
+                + "LIB-00,tap Think Act Feel Better,A practice\n"
+                + "LIB-01,tap Sleep Sounds,Rain by the Porch\n";
+        java.util.List<Integer> rows = com.mira.tester.audit.Cases.sheetRows(csv);
+        ok("sheet log: every flow line carries its spreadsheet row",
+                rows.size() == 4 && rows.get(0) == 2 && rows.get(1) == 2 && rows.get(2) == 3 && rows.get(3) == 3,
+                rows.toString());
+
+        // the stub his Apps Script will be: same contract, answers the same shape
+        final List<String> bodies = new ArrayList<String>();
+        final java.net.ServerSocket socket = new java.net.ServerSocket(0, 8, java.net.InetAddress.getByName("127.0.0.1"));
+        final String answer = "{\"ok\":true,\"column\":\"F\",\"pass\":2,\"fail\":0,\"skip\":0}";
+        Thread stub = new Thread(new Runnable() {
+            public void run() {
+                while (!socket.isClosed()) {
+                    try {
+                        java.net.Socket s = socket.accept();
+                        java.io.InputStream in = s.getInputStream();
+                        StringBuilder head = new StringBuilder();
+                        int c;
+                        while ((c = in.read()) >= 0) {
+                            head.append((char) c);
+                            if (head.length() >= 4 && head.substring(head.length() - 4).equals("\r\n\r\n")) break;
+                        }
+                        int length = 0;
+                        String text = head.toString();
+                        int at = text.toLowerCase().indexOf("content-length:");
+                        if (at >= 0) {
+                            int end = text.indexOf("\r\n", at);
+                            length = Integer.parseInt(text.substring(at + 15, end).trim());
+                        }
+                        byte[] body = new byte[length];
+                        int got = 0;
+                        while (got < length) {
+                            int n = in.read(body, got, length - got);
+                            if (n < 0) break;
+                            got += n;
+                        }
+                        bodies.add(new String(body, 0, got, "UTF-8"));
+                        byte[] out = answer.getBytes("UTF-8");
+                        java.io.OutputStream os = s.getOutputStream();
+                        os.write(("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: "
+                                + out.length + "\r\nConnection: close\r\n\r\n").getBytes("UTF-8"));
+                        os.write(out);
+                        os.flush();
+                        s.close();
+                    } catch (Exception e) {
+                        return;
+                    }
+                }
+            }
+        });
+        stub.setDaemon(true);
+        stub.start();
+        final String url = "http://127.0.0.1:" + socket.getLocalPort() + "/exec";
+        com.mira.tester.map.SheetLog.Poster poster = new com.mira.tester.map.SheetLog.Poster() {
+            public String post(String u, String body, int timeoutMs) throws Exception {
+                java.net.HttpURLConnection c = (java.net.HttpURLConnection) new java.net.URL(u).openConnection();
+                c.setRequestMethod("POST");
+                c.setDoOutput(true);
+                c.setConnectTimeout(5000);
+                c.setReadTimeout(5000);
+                c.getOutputStream().write(body.getBytes("UTF-8"));
+                java.io.InputStream in = c.getInputStream();
+                java.io.ByteArrayOutputStream buf = new java.io.ByteArrayOutputStream();
+                byte[] chunk = new byte[4096];
+                int n;
+                while ((n = in.read(chunk)) > 0) buf.write(chunk, 0, n);
+                return new String(buf.toByteArray(), "UTF-8");
+            }
+        };
+        try {
+            // a clean run: every row pass, one post
+            java.util.List<com.mira.tester.map.SheetLog.Entry> clean = com.mira.tester.map.SheetLog.states(
+                    rows, Arrays.asList(true, true, true, true), new java.util.HashSet<Integer>(), 4);
+            String line = com.mira.tester.map.SheetLog.send(url, "tok", "run-1", "Merged run",
+                    "20 Dec 2026, 8:15 PM", "2 pass, 0 fail, 0 skip", clean, poster, 5000);
+            ok("sheet log: a clean run posts once and says what it wrote",
+                    bodies.size() == 1 && line.startsWith("sheet log: wrote column F")
+                            && line.contains("2 pass"), line + " bodies=" + bodies.size());
+            String sent = bodies.get(0);
+            ok("sheet log: the body carries the rows and the states",
+                    sent.contains("\"row\":2") && sent.contains("\"state\":\"pass\"")
+                            && sent.contains("\"token\":\"tok\"") && sent.contains("\"run_id\":\"run-1\""),
+                    sent);
+
+            // one failure and a budget stop: that row fail, everything after it skip
+            java.util.Set<Integer> bad = new java.util.HashSet<Integer>();
+            bad.add(2);
+            java.util.List<com.mira.tester.map.SheetLog.Entry> mixed = com.mira.tester.map.SheetLog.states(
+                    rows, Arrays.asList(true, true, false, false), bad, 4);
+            ok("sheet log: a failed row is fail and the rest are skip",
+                    mixed.size() == 2 && "pass".equals(mixed.get(0).state) && "fail".equals(mixed.get(1).state),
+                    mixed.size() + " entries");
+            String mixedLine = com.mira.tester.map.SheetLog.send(url, "tok", "run-2", "Merged run", "later",
+                    "1 pass, 1 fail, 0 skip", mixed, poster, 5000);
+            ok("sheet log: the second post names the failure", mixedLine.startsWith("sheet log: wrote column F")
+                    && bodies.size() == 2 && bodies.get(1).contains("\"row\":3")
+                    && bodies.get(1).contains("\"state\":\"fail\""), mixedLine);
+
+            // one run is written back once, whatever else happens
+            ok("sheet log: the same run is never written twice",
+                    com.mira.tester.map.SheetLog.alreadyWritten("run-2", "run-2")
+                            && !com.mira.tester.map.SheetLog.alreadyWritten("run-2", "run-3")
+                            && !com.mira.tester.map.SheetLog.alreadyWritten("", "run-3"), null);
+
+            // a dead URL is one line, and nothing else happens
+            String dead = com.mira.tester.map.SheetLog.send("http://127.0.0.1:1/exec", "tok", "run-3",
+                    "Merged run", "later", "1 pass", clean, poster, 2000);
+            ok("sheet log: a dead script is one line in the log", dead.startsWith("sheet log: not sent - "), dead);
+
+            // no URL set: nothing is posted anywhere
+            int before = bodies.size();
+            String none = com.mira.tester.map.SheetLog.send("", "tok", "run-4", "Merged run", "later", "1 pass",
+                    clean, poster, 2000);
+            ok("sheet log: with no URL nothing is posted", none.contains("no sheet log URL")
+                    && bodies.size() == before, none);
+        } finally {
+            try {
+                socket.close();
+            } catch (Exception ignored) {
+            }
+        }
     }
 
     /** His rule from 3:32 PM: Stop has to stop, inside a second, and the log must survive it. */

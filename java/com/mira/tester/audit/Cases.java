@@ -26,6 +26,8 @@ public final class Cases {
         public final String type;
         /** Steps to put the app in the state this row needs, in the same language as the Step column. */
         public final String setup;
+        /** The row this came from in the spreadsheet, counting the header as row 1. 0 when it is unknown. */
+        public int sheetRow = 0;
 
         Row(String step, String expected, String precondition) {
             this(step, expected, precondition, "", "");
@@ -214,8 +216,10 @@ public final class Cases {
                 // no id on this row: it belongs to the case above it
                 if (out.isEmpty()) continue;
                 Case last = out.get(out.size() - 1);
-                last.rows.add(new Row(cell(row, stepCol), cell(row, expCol), cell(row, preCol),
-                        cell(row, typeCol), cell(row, setupCol)));
+                Row added = new Row(cell(row, stepCol), cell(row, expCol), cell(row, preCol),
+                        cell(row, typeCol), cell(row, setupCol));
+                added.sheetRow = r + 1;
+                last.rows.add(added);
                 if (last.depends.length() == 0) last.depends = cell(row, depCol);
                 if (!last.sameSession) last.sameSession = yes(cell(row, sessionCol));
                 continue;
@@ -226,8 +230,10 @@ public final class Cases {
                 byId.put(id, c);
                 out.add(c);
             }
-            c.rows.add(new Row(cell(row, stepCol), cell(row, expCol), cell(row, preCol),
-                    cell(row, typeCol), cell(row, setupCol)));
+            Row own = new Row(cell(row, stepCol), cell(row, expCol), cell(row, preCol),
+                    cell(row, typeCol), cell(row, setupCol));
+            own.sheetRow = r + 1;
+            c.rows.add(own);
             if (c.depends.length() == 0) c.depends = cell(row, depCol);
             if (!c.sameSession) c.sameSession = yes(cell(row, sessionCol));
         }
@@ -278,6 +284,24 @@ public final class Cases {
             this.count = count;
             this.name = name;
         }
+    }
+
+    /**
+     * The spreadsheet row each line of the flow belongs to, in flowLines order.
+     *
+     * A sheet log writes back against the row a result came from, so the number has to travel with the line the
+     * run marks. 0 means the row is unknown, and that line is never written back.
+     */
+    public static List<Integer> sheetRows(String csv) {
+        List<Integer> out = new ArrayList<Integer>();
+        for (Case k : parse(csv)) {
+            for (Row r : k.rows) {
+                if (r.manual()) continue;
+                if (r.step.length() > 0) out.add(r.sheetRow);
+                if (r.expected.length() > 0) out.add(r.sheetRow);
+            }
+        }
+        return out;
     }
 
     public static List<Band> bands(String csv) {

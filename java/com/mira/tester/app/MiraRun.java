@@ -39,6 +39,9 @@ public final class MiraRun {
     private volatile String targetPkg = "";
     private Engine engine;
     /** The app tester: a map of screens and transitions, not a conversation. */
+    /** This run's own id, made when the run starts: the sheet log names it and never repeats it. */
+    private String runId = "";
+
     private Tester auditor;
     private String mode = "chat";
     /** The folder this run's pictures go in, renamed to the report's name once there is one. */
@@ -300,6 +303,8 @@ public final class MiraRun {
             Log.add("=== continue ===");
         }
         if (!cont) synchronized (recent) { recent.clear(); }
+        // One id per run, so the sheet log can never write the same column twice for one run.
+        runId = "run-" + System.currentTimeMillis();
         state = State.RUNNING;
         status = cont ? "Continuing..." : "Starting...";
         lastError = "";
@@ -500,6 +505,9 @@ public final class MiraRun {
                     String name = Store.saveReport(ctx, md, cont ? reportName : null);
                     if (name != null) reportName = name;
                     Shots.adopt(ctx, shotDir, name);
+                    if ("script".equals(mode) && Store.stepsFromSheet(ctx)) {
+                        sheetLog(run, script, ctx);
+                    }
                     report = md;
                     Notify.reportReady(ctx);
                 } catch (Throwable e) {
@@ -518,6 +526,60 @@ public final class MiraRun {
             }
         }, "mira-map");
         worker.start();
+    }
+
+    /**
+     * Writes a sheet run back into his spreadsheet, once.
+     *
+     * The app only posts: his Apps Script does the writing and the colouring. A missing URL, a dead script or a
+     * slow answer is one line in the log and nothing else - the report and the PDF are already saved by the time
+     * this runs, and a run that tested his app is worth keeping even when the spreadsheet is unreachable.
+     */
+    private void sheetLog(Tester run, Script script, Context ctx) {
+        try {
+            String url = Store.sheetLogUrl(ctx);
+            if (url == null || url.trim().length() == 0) {
+                Log.add("sheet log: not sent - no sheet log URL is set");
+                return;
+            }
+            String thisRun = runId;
+            if (thisRun == null || thisRun.length() == 0) {
+                Log.add("sheet log: not sent - this run has no id");
+                return;
+            }
+            if (com.mira.tester.map.SheetLog.alreadyWritten(Store.lastSheetRunId(ctx), thisRun)) {
+                Log.add("sheet log: already written for this run, so it is not posted again");
+                return;
+            }
+            String csv = Store.casesCsv(ctx);
+            java.util.List<Integer> rows = com.mira.tester.audit.Cases.sheetRows(csv);
+            java.util.Set<Integer> failedLines = new java.util.HashSet<Integer>();
+            for (com.mira.tester.map.ScriptedStrategy.Failure f : run.scriptFailures()) failedLines.add(f.line);
+            java.util.List<com.mira.tester.map.SheetLog.Entry> results = com.mira.tester.map.SheetLog.states(
+                    rows, run.scriptLinesDone(), failedLines, script == null ? 0 : script.size());
+            if (results.isEmpty()) {
+                Log.add("sheet log: not sent - no sheet rows to write");
+                return;
+            }
+            int pass = 0, fail = 0, skip = 0;
+            for (com.mira.tester.map.SheetLog.Entry e : results) {
+                if ("pass".equals(e.state)) pass++;
+                else if ("fail".equals(e.state)) fail++;
+                else skip++;
+            }
+            com.mira.tester.audit.Steps totals = com.mira.tester.audit.Steps.of(script);
+            String summary = totals.actions + (totals.actions == 1 ? " step" : " steps")
+                    + " \u00b7 " + totals.checks + (totals.checks == 1 ? " check" : " checks")
+                    + " \u00b7 " + fail + " failed" + (skip == 0 ? "" : " \u00b7 " + skip + " not reached");
+            String label = new java.text.SimpleDateFormat("d MMM yyyy, h:mm a", java.util.Locale.US)
+                    .format(new java.util.Date());
+            String line = com.mira.tester.map.SheetLog.send(url, Store.sheetLogToken(ctx), thisRun, "Merged run",
+                    label, summary, results, SheetPost.POSTER, 20000);
+            Log.add(line);
+            if (line.startsWith("sheet log: wrote column")) Store.saveLastSheetRunId(ctx, thisRun);
+        } catch (Throwable e) {
+            Log.add("sheet log: not sent - " + (e.getMessage() == null ? e.toString() : e.getMessage()));
+        }
     }
 
     /**
