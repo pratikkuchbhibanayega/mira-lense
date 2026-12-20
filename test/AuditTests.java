@@ -3503,12 +3503,23 @@ public final class AuditTests {
                             if (n < 0) break;
                             got += n;
                         }
+                        String request = text.substring(0, Math.max(0, text.indexOf('\r')));
+                        if (request.startsWith("GET /result")) {
+                            byte[] out = answer.getBytes("UTF-8");
+                            java.io.OutputStream os2 = s.getOutputStream();
+                            os2.write(("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: "
+                                    + out.length + "\r\nConnection: close\r\n\r\n").getBytes("UTF-8"));
+                            os2.write(out);
+                            os2.flush();
+                            s.close();
+                            continue;
+                        }
                         bodies.add(new String(body, 0, got, "UTF-8"));
-                        byte[] out = answer.getBytes("UTF-8");
+                        // exactly what his Apps Script answers: a 302 to a second URL, the JSON only there
+                        String where = "http://127.0.0.1:" + socket.getLocalPort() + "/result";
                         java.io.OutputStream os = s.getOutputStream();
-                        os.write(("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: "
-                                + out.length + "\r\nConnection: close\r\n\r\n").getBytes("UTF-8"));
-                        os.write(out);
+                        os.write(("HTTP/1.1 302 Found\r\nLocation: " + where
+                                + "\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").getBytes("UTF-8"));
                         os.flush();
                         s.close();
                     } catch (Exception e) {
@@ -3520,22 +3531,7 @@ public final class AuditTests {
         stub.setDaemon(true);
         stub.start();
         final String url = "http://127.0.0.1:" + socket.getLocalPort() + "/exec";
-        com.mira.tester.map.SheetLog.Poster poster = new com.mira.tester.map.SheetLog.Poster() {
-            public String post(String u, String body, int timeoutMs) throws Exception {
-                java.net.HttpURLConnection c = (java.net.HttpURLConnection) new java.net.URL(u).openConnection();
-                c.setRequestMethod("POST");
-                c.setDoOutput(true);
-                c.setConnectTimeout(5000);
-                c.setReadTimeout(5000);
-                c.getOutputStream().write(body.getBytes("UTF-8"));
-                java.io.InputStream in = c.getInputStream();
-                java.io.ByteArrayOutputStream buf = new java.io.ByteArrayOutputStream();
-                byte[] chunk = new byte[4096];
-                int n;
-                while ((n = in.read(chunk)) > 0) buf.write(chunk, 0, n);
-                return new String(buf.toByteArray(), "UTF-8");
-            }
-        };
+        com.mira.tester.map.SheetLog.Poster poster = com.mira.tester.map.SheetHttp.poster();
         try {
             // a clean run: every row pass, one post
             java.util.List<com.mira.tester.map.SheetLog.Entry> clean = com.mira.tester.map.SheetLog.states(
@@ -3564,6 +3560,17 @@ public final class AuditTests {
             ok("sheet log: the second post names the failure", mixedLine.startsWith("sheet log: wrote column F")
                     && bodies.size() == 2 && bodies.get(1).contains("\"row\":3")
                     && bodies.get(1).contains("\"state\":\"fail\""), mixedLine);
+
+            // the script's own refusal is logged as it wrote it
+            com.mira.tester.map.SheetLog.Poster refusing = new com.mira.tester.map.SheetLog.Poster() {
+                public String post(String u, String body, int timeoutMs) {
+                    return "{\"ok\":false,\"error\":\"bad token\"}";
+                }
+            };
+            String refused = com.mira.tester.map.SheetLog.send(url, "tok", "run-9", "Merged run", "later",
+                    "1 pass", clean, refusing, 2000);
+            ok("sheet log: the script's refusal is logged as it wrote it", refused.equals("sheet log: bad token"),
+                    refused);
 
             // one run is written back once, whatever else happens
             ok("sheet log: the same run is never written twice",
