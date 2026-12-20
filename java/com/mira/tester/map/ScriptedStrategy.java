@@ -180,6 +180,8 @@ public final class ScriptedStrategy implements Strategy {
 
     /** Counts an "ensure" line done and moves on: the step always succeeds, and the report shows it. */
     private void ensureDone() {
+        ensureLine = -1;
+        ensureTries = 0;
         markLine(step);
         stepsDone++;
         step++;
@@ -309,9 +311,23 @@ public final class ScriptedStrategy implements Strategy {
         // next check then swept five screens on Home, failed, and took nine checks after it down with it. He
         // asked for a recovery step. It is written as idempotent rather than as a retry, because a plain
         // "tap Self-care" fails when the app is already there - the trap that bit twice today.
+        if (ensureLine != step) {
+            ensureLine = step;
+            ensureTries = 0;
+        }
         while (step < script.size()) {
             Step s = Step.of(script.step(step));
             if (s.kind != Step.Kind.ENSURE) break;
+            // "ensure" means "make sure we are there": it can never fail for being in the right place, and it
+            // never fails at all. His merged run's row 14 went red on "ensure Home" - a red row for a step that
+            // asked for nothing the app got wrong.
+            if (ensureTries >= 2) {
+                Log.add("script: step " + Steps.actionAt(script, step) + " (\"" + s.raw + "\"): the tab was "
+                        + "used twice and the screen still does not name " + s.text + ", so the step is counted "
+                        + "done and the checks after it decide");
+                ensureDone();
+                continue;
+            }
             El tab = sectionTab(now, s.text);
             boolean there = (tab != null && (tab.selected || tab.checked)) || sectionOnScreen(now, s.text);
             if (there) {
@@ -328,6 +344,7 @@ public final class ScriptedStrategy implements Strategy {
                 ensureDone();
                 continue;
             }
+            ensureTries++;
             Log.add("script: step " + Steps.actionAt(script, step) + " (\"" + s.raw + "\"): the app is not in "
                     + s.text + ", so Mira taps \"" + tab.label() + "\"");
             AppMap.Action a = tap(tab, now);
@@ -1850,6 +1867,9 @@ public final class ScriptedStrategy implements Strategy {
     private int lookSame = 0;
     /** True when a step's own search already covered the screen, so the ordinary look is not repeated. */
     private boolean searchedFully = false;
+    /** The step an ensure belongs to, and how many times its tab has been used. */
+    private int ensureLine = -1;
+    private int ensureTries = 0;
     /** The step a back press belongs to, how many presses it has made, and the screen it started from. */
     private int backLine = -1;
     private int backPresses = 0;

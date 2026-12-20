@@ -2989,6 +2989,16 @@ public final class AuditTests {
         ok("ensure: it is read as already being there",
                 Log.text().contains("counts as already in self-care"), Log.text());
 
+        // the feed itself is the section: no tab in the tree, and nothing to tap
+        Log.clear();
+        FakeApp feed = new FakeApp().screen("Home", text(1, "Home feed", 120), text(2, "Your day", 300));
+        ScriptedStrategy s5 = new ScriptedStrategy(null, Script.parse("ensure home; expect home feed"), "Example");
+        Tester t5 = tester(feed, s5);
+        t5.run();
+        ok("ensure: the feed itself counts as Home, with no tab in the tree",
+                s5.failures.isEmpty() && feed.taps == 0 && Log.text().contains("already in home"),
+                "taps=" + feed.taps + " log=" + Log.text());
+
         // no such tab on the screen at all: noted, and the case carries on
         Log.clear();
         FakeApp none = new FakeApp().screen("Home", text(1, "Your feed", 120));
