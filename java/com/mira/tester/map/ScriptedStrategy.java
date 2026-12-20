@@ -262,28 +262,31 @@ public final class ScriptedStrategy implements Strategy {
                 retried = false;
                 continue;
             }
-            // A check is a look at the screen, and the words may be below the fold: sweep before calling it
-            // missing, exactly as a tap does before giving up on a control.
-            if (canScroll(now) && sweep < 4) {
-                sweep++;
-                if (sweep <= 2) {
-                    Log.add("expect: \"" + s.text + "\" is not on screen yet, so Mira scrolls down to look ("
-                            + sweep + " of 2)");
-                    return new AppMap.Action("scroll", -1, "", "looking down the screen for this text");
+            // A check is a look at the whole screen, not just the part in front: the words may be below the
+            // fold. The screen is read once, top to bottom, and every check on it is then judged against that
+            // reading - one sweep for the screen, not one per check, because eighteen checks each paying their
+            // own sweep is the same waste as eighteen holds.
+            String whole = identity(now);
+            if (sweptScreen.equals(whole) && Step.passes(sweptText, s.text)) {
+                Log.add("expect: \"" + s.text + "\" is not in the part of the screen in front, but the whole "
+                        + "screen shows it");
+                held = true;
+            } else if (!sweptScreen.equals(whole)) {
+                sweepWholeScreen(now);
+                if (sweptScreen.equals(whole)) {
+                    // read it back at the top of the screen, and judge this check against everything it showed
+                    continue;
                 }
-                if (sweep == 3) {
-                    Log.add("expect: still no \"" + s.text + "\", so Mira goes back to the top");
-                    return new AppMap.Action("totop", -1, "", "back to the top of the screen");
-                }
-                // No sideways sweep for a check: a sideways swipe across a bottom bar moves the app to another
-                // tab, and a check must never leave the screen the script is standing on.
-                sweep = 4;
             }
-            // A check that does not hold is recorded and the run carries on: a missing line is one fact about
-            // the screen, and the steps after it are still worth testing. Only a failed action stops the case,
-            // because everything after it would run in a state nobody planned.
-            failCheck(now, "the screen does not show \"" + s.text + "\"");
-            return null;
+            if (!held) {
+                // A check that does not hold is recorded and the run carries on: a missing line is one fact
+                // about the screen, and the steps after it are still worth testing. Only a failed action stops
+                // the case, because everything after it would run in a state nobody planned.
+                failCheck(now, sweptScreen.equals(whole)
+                        ? "nothing on the screen shows \"" + s.text + "\" (read top to bottom)"
+                        : "the screen does not show \"" + s.text + "\"");
+                return null;
+            }
         }
         if (step >= script.size()) {
             checkEnd(map, now);
@@ -793,6 +796,9 @@ public final class ScriptedStrategy implements Strategy {
     }
 
     public void observed(AppMap map, AppMap.Edge edge) {
+        // Anything Mira did can reveal something new, so the whole-screen reading is taken again next time.
+        sweptScreen = "";
+        sweptText = "";
         if (done || script == null || step >= script.size()) return;
         if (pending == null || !edge.action.key.equals(pending.key)) return;
         // Done means the screen changed, which covers a tap that landed and a field that took the text.
@@ -936,6 +942,69 @@ public final class ScriptedStrategy implements Strategy {
 
     private void fail(Snapshot now, String why, boolean hold) {
         fail(now, why, hold, true);
+    }
+
+    /** The screen whose whole contents have been read, and what it showed when it was read. */
+    private String sweptScreen = "";
+    private String sweptText = "";
+
+    /** The driver, so a check can read the whole screen instead of only the part in front. Set by the tester. */
+    public com.mira.tester.audit.AppUi ui;
+
+    /** What a screen is, for telling "the same screen, scrolled" from "a different screen". */
+    private static String identity(Snapshot now) {
+        if (now == null) return "";
+        return (now.pkg == null ? "" : now.pkg) + "|" + (now.title() == null ? "" : now.title());
+    }
+
+    /**
+     * Reads the whole screen once: down, down again, back to the top, collecting every word it shows on the way.
+     *
+     * His feed is taller than the display, and nine of his checks were about cards below the fold. The reading is
+     * kept for the screen it was taken on, so every check on that screen is answered from it; a tap clears it,
+     * because a tap can reveal something new. If a swipe moves the app instead of the screen, the reading is
+     * abandoned and the check is judged on what is in front, rather than on another screen's words.
+     */
+    private void sweepWholeScreen(Snapshot now) {
+        if (ui == null || now == null) return;
+        String here = identity(now);
+        StringBuilder seen = new StringBuilder(words(now));
+        String picture = pictureWords(now);
+        if (picture.length() > 0) seen.append(' ').append(picture);
+        int scrolls = 0;
+        String lastText = words(now);
+        try {
+            for (int i = 0; i < 2; i++) {
+                if (!ui.scroll()) break;
+                Snapshot s = ui.read();
+                if (s == null) break;
+                if (!identity(s).equals(here)) {
+                    Log.add("expect: the swipe moved the app to another screen (\"" + s.title() + "\"), so Mira "
+                            + "goes back and judges this check on the screen it was on");
+                    ui.toTop();
+                    return;
+                }
+                String text = words(s);
+                if (text.equals(lastText)) break;          // nothing below: no second scroll needed
+                lastText = text;
+                scrolls++;
+                seen.append(' ').append(text);
+                String p = pictureWords(s);
+                if (p.length() > 0) seen.append(' ').append(p);
+            }
+            ui.toTop();
+            Snapshot top = ui.read();
+            if (top != null && identity(top).equals(here)) {
+                seen.append(' ').append(words(top));
+                sweptScreen = here;
+                sweptText = seen.toString();
+                Log.add("expect: read the whole screen (" + scrolls + (scrolls == 1 ? " scroll" : " scrolls")
+                        + "), " + sweptText.length() + " characters, so every check on it is judged on all of it");
+            }
+        } catch (Exception e) {
+            Log.add("expect: the whole screen could not be read (" + (e.getMessage() == null ? e.toString()
+                    : e.getMessage()) + "), so the check is judged on what is in front");
+        }
     }
 
     /** The screen a failure hold has already been paid on, so a run of checks does not pay it per check. */

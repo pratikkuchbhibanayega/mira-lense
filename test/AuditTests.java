@@ -560,6 +560,7 @@ public final class AuditTests {
         complexCasesTests();
         expectedFormsTests();
         scriptedQuietTests();
+        wholeScreenCheckTests();
         drawWaitTests();
         pictureAndSafetyTests();
         wordsThenButtonsTests();
@@ -2528,6 +2529,59 @@ public final class AuditTests {
         ok("quiet: the flow finishes without a wasted tap on the band's neighbour",
                 s3.failedStep.length() == 0 && t3.endKind.equals("done"),
                 "failed=" + s3.failedStep + " end=" + t3.endKind + " points=" + app3.tapPoints);
+    }
+
+    /** His feed: nine checks were about cards below the fold, and the run judged them all against the top. */
+    static void wholeScreenCheckTests() throws Exception {
+        Log.clear();
+        FakeApp app = new FakeApp()
+                .screen("Home", text(1, "Your feed", 120), el(2, "Detach Mindfully", true, false, "", 300))
+                .below("Home",
+                        text(3, "Wrap up your day", 400),
+                        text(4, "Recommended Tools", 500),
+                        text(5, "Managing Worries", 600),
+                        text(6, "Unwind and sleep", 700),
+                        text(7, "Night at sea under the stars", 800));
+        ScriptedStrategy s = new ScriptedStrategy(null,
+                Script.parse("expect your feed; expect detach mindfully; expect wrap up your day; "
+                        + "expect recommended tools; expect managing worries; expect unwind and sleep; "
+                        + "expect night at sea under the stars"), "Example");
+        Tester t = tester(app, s);
+        t.run();
+        ok("whole screen: a check for a card below the fold passes", s.failedStep.length() == 0
+                        && s.failures.isEmpty(), "failed=" + s.failedStep + " failures=" + s.failures.size()
+                        + " log=" + Log.text());
+        ok("whole screen: the screen is read once for all the checks on it", app.scrolls <= 3,
+                "scrolls=" + app.scrolls);
+        ok("whole screen: the log says the whole screen was read",
+                Log.text().contains("read the whole screen"), Log.text());
+        ok("whole screen: the run ends back at the top of the screen", "Home".equals(app.current),
+                "on=" + app.current);
+
+        // a check for something that is on no part of the screen still fails, and says it was read top to bottom
+        Log.clear();
+        FakeApp app2 = new FakeApp().screen("Home", text(1, "Your feed", 120));
+        ScriptedStrategy s2 = new ScriptedStrategy(null,
+                Script.parse("expect a card that is not there at all"), "Example");
+        Tester t2 = tester(app2, s2);
+        t2.run();
+        ok("whole screen: a check for something absent still fails, with the sweep's evidence",
+                s2.failures.size() == 1 && s2.failures.get(0).reason.contains("read top to bottom"),
+                s2.failures.isEmpty() ? "no failures" : s2.failures.get(0).reason);
+
+        // a tap clears the reading, so a check after it is judged on what is in front again
+        Log.clear();
+        FakeApp app3 = new FakeApp()
+                .screen("Home", text(1, "Your feed", 120), el(2, "More", true, false, "", 300))
+                .screen("Second", text(1, "Second screen", 120));
+        app3.go("Home", "More", "Second");
+        ScriptedStrategy s3 = new ScriptedStrategy(null,
+                Script.parse("expect your feed; tap More; expect second screen"), "Example");
+        Tester t3 = tester(app3, s3);
+        t3.run();
+        ok("whole screen: a tap is followed by a fresh reading of the new screen",
+                s3.failedStep.length() == 0 && "Second".equals(app3.current),
+                "failed=" + s3.failedStep + " on=" + app3.current);
     }
 
     /** A busy provider must not spend the run asleep: one or two tries, then the local path. */
