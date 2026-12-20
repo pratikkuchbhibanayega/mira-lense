@@ -539,7 +539,7 @@ public final class Tester {
      * A device log is the only evidence of what ran, and a log that looks like an older build cannot be told
      * from an older build. This line makes the next log say which code is live, instead of leaving it a guess.
      */
-    public static final String BUILD_MARKER = "gate=value-only place=anchor expect=picture+ocr edge=clamped look=quiet age=consume-past-checks wait=still model=budget report=pictures sheet=clear cases=complex expect=forms check=soft";
+    public static final String BUILD_MARKER = "gate=value-only place=anchor expect=picture+ocr edge=clamped look=quiet age=consume-past-checks wait=still model=budget report=pictures sheet=clear cases=complex expect=forms check=soft script=quiet";
 
     public void run(boolean fresh) {
         startedAt = System.currentTimeMillis();
@@ -761,7 +761,16 @@ public final class Tester {
                 if ("stop".equals(unlock)) break;
                 if ("act".equals(unlock)) continue;
                 if (!node.understood) {
-                    if (!understand(node)) continue;
+                    if (strategy instanceof ScriptedStrategy) {
+                        // A scripted run does not explore. Building the checklist scrolls the screen to find what
+                        // is below the fold, and on a screen with a bottom bar a scroll lands on the bar and
+                        // moves the app: his run walked from the feed to Talk to Support to My Journey that way,
+                        // and then every check in his sheet was answered against the wrong screen. The script
+                        // says what to do next, so there is nothing to understand here; the look only observes.
+                        node.understood = true;
+                    } else if (!understand(node)) {
+                        continue;
+                    }
                 }
                 if (map.nodes().size() == 1 && startScreen.length() == 0) {
                     // the fingerprint, not the name: two screens can share a name, and the report draws the

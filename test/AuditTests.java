@@ -328,8 +328,15 @@ public final class AuditTests {
             return true;
         }
 
+        /** A screen this app's scroll lands on instead of scrolling, as a bottom bar's tab did on his phone. */
+        String scrollGoesTo = "";
+
         public boolean scroll() {
             scrolls++;
+            if (scrollGoesTo.length() > 0 && screens.containsKey(scrollGoesTo)) {
+                current = scrollGoesTo;
+                return true;
+            }
             List<El> more = belowFold.get(current);
             if (more != null && !revealed.contains(current)) {
                 revealed.add(current);
@@ -552,6 +559,7 @@ public final class AuditTests {
         reportPicturesTests();
         complexCasesTests();
         expectedFormsTests();
+        scriptedQuietTests();
         drawWaitTests();
         pictureAndSafetyTests();
         wordsThenButtonsTests();
@@ -2442,6 +2450,84 @@ public final class AuditTests {
         ts.run();
         ok("slide: a coordinate tap is aimed at the place the picture gives now",
                 slide.tapPoints.contains("530,2140"), "points=" + slide.tapPoints);
+    }
+
+    /** Three fixes from his 1.1.53 run: the look does not navigate, checks hold once per screen, the gate's row. */
+    static void scriptedQuietTests() throws Exception {
+        Tester.Listener quiet = new Tester.Listener() {
+            public void status(String text) {
+            }
+
+            public void log(String kind, String text) {
+            }
+        };
+        // ---- the look does not build a checklist, and so never scrolls the app away from the script's screen
+        Log.clear();
+        FakeApp app = new FakeApp()
+                .screen("Home", text(1, "Your feed", 120), el(2, "Talk", true, false, "", 2000),
+                        el(3, "Support", true, false, "", 2050))
+                .screen("Talk", text(1, "Talk to someone", 120))
+                .screen("Support", text(1, "Support", 120));
+        app.go("Home", "Talk", "Talk").go("Home", "Support", "Support");
+        // scrolling this app is what walked his run off the feed: make a scroll change the screen
+        app.scrollGoesTo = "Support";
+        ScriptedStrategy sc = new ScriptedStrategy(null, Script.parse("expect your feed"), "Example");
+        Tester t = tester(app, sc);
+        t.run();
+        ok("quiet: a scripted run never scrolls the app while it reads it", app.scrolls == 0,
+                "scrolls=" + app.scrolls + " on=" + app.current);
+        ok("quiet: the run stays on the screen the script is standing on", "Home".equals(app.current),
+                "on=" + app.current);
+        ok("quiet: the checklist is not built for a scripted run", t.map.nodes().size() >= 1
+                && !Log.text().contains("checklist:"), Log.text());
+
+        // ---- a run of failing checks pays the 10 second hold once per screen
+        Log.clear();
+        FakeApp app2 = new FakeApp().screen("Home", text(1, "Welcome", 120));
+        ScriptedStrategy s2 = new ScriptedStrategy(null,
+                Script.parse("expect one thing; expect another thing; expect a third thing"), "Example");
+        Tester t2 = tester(app2, s2);
+        final int[] holds = {0};
+        s2.stiller = new ScriptedStrategy.Stiller() {
+            public Snapshot waitStill(String what) {
+                holds[0]++;
+                return null;
+            }
+        };
+        t2.run();
+        ok("quiet: three failing checks on one settled screen hold once, not three times", holds[0] == 1,
+                "holds=" + holds[0]);
+        ok("quiet: all three are still recorded as missing", s2.failures.size() == 3,
+                "failures=" + s2.failures.size());
+
+        // ---- the sheet's own row for the band is consumed even when it names the control by where it sits
+        Log.clear();
+        El card = new El(2, "android.widget.TextView", "", "18 years and older", "", "", 131, 1593, 949, 1650,
+                false, false, false, false, false, true, true);
+        El box = new El(3, "android.widget.FrameLayout", "", "", "", "", 0, 1527, 1080, 1755,
+                true, false, false, false, false, true, true);
+        El cont = new El(4, "android.widget.Button", "", "Continue", "", "", 40, 1900, 1040, 2000,
+                true, false, false, false, false, true, true);
+        FakeApp app3 = new FakeApp()
+                .screen("Home", text(1, "Welcome", 120), el(5, "Start", true, false, "", 200))
+                .screen("Age", text(6, "miratest, how old are you?", 100), card, box, cont)
+                .screen("Main", text(1, "Before you start", 150))
+                .go("Home", "Start", "Age")
+                .go("Age", "Continue", "Main");
+        app3.paints = true;
+        app3.stateInvisible = true;
+        app3.selects("Age", "", 3);
+        ScriptedStrategy s3 = new ScriptedStrategy(null,
+                Script.parse("tap Start; expect how old are you; tap the option next to '18 years and older'; "
+                        + "tap Continue; expect before you start"), "Touchkin");
+        Tester t3 = tester(app3, s3);
+        t3.run();
+        ok("quiet: a row naming the band by where it sits is consumed, not tapped",
+                Log.text().contains("is the tap the gate has just done, so it is not tapped again")
+                        || Log.text().contains("is what the gate just did, so it counts as done"), Log.text());
+        ok("quiet: the flow finishes without a wasted tap on the band's neighbour",
+                s3.failedStep.length() == 0 && t3.endKind.equals("done"),
+                "failed=" + s3.failedStep + " end=" + t3.endKind + " points=" + app3.tapPoints);
     }
 
     /** A busy provider must not spend the run asleep: one or two tries, then the local path. */

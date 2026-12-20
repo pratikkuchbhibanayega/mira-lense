@@ -183,6 +183,22 @@ public final class ScriptedStrategy implements Strategy {
             done = true;
             return null;
         }
+        // A row the gate has just carried out is never tapped again, even when the sheet names the control by
+        // where it sits ("the option next to '18 years and older'"): that row is the same action.
+        while (step < script.size()) {
+            Step mine = Step.of(script.step(step));
+            if (mine.kind != Step.Kind.TAP || !theGateJustDid(mine)) break;
+            Log.add("script: step " + Steps.actionAt(script, step) + " (\"" + script.step(step) + "\") is the "
+                    + "tap the gate has just done, so it is not tapped again");
+            while (lineDone.size() <= step) lineDone.add(Boolean.FALSE);
+            lineDone.set(step, Boolean.TRUE);
+            stepsDone++;
+            step++;
+            attempts = 0;
+            scrolls = 0;
+            sweep = 0;
+            gateDid = "";
+        }
         // A line the gate has already carried out is done, not repeated: skip it when the flow reaches it.
         while (step < script.size() && step < lineDone.size() && Boolean.TRUE.equals(lineDone.get(step))) {
             Log.add("script: step " + Steps.actionAt(script, step) + " was already carried out, so it is skipped");
@@ -259,8 +275,9 @@ public final class ScriptedStrategy implements Strategy {
                     Log.add("expect: still no \"" + s.text + "\", so Mira goes back to the top");
                     return new AppMap.Action("totop", -1, "", "back to the top of the screen");
                 }
-                Log.add("expect: still no \"" + s.text + "\", so Mira looks sideways");
-                return new AppMap.Action("sideways", -1, "", "looking across the screen");
+                // No sideways sweep for a check: a sideways swipe across a bottom bar moves the app to another
+                // tab, and a check must never leave the screen the script is standing on.
+                sweep = 4;
             }
             // A check that does not hold is recorded and the run carries on: a missing line is one fact about
             // the screen, and the steps after it are still worth testing. Only a failed action stops the case,
@@ -783,6 +800,7 @@ public final class ScriptedStrategy implements Strategy {
             Step landed = Step.of(currentStep());
             if (landed.kind == Step.Kind.TYPE && landed.text.length() > 0) lastValue = landed.text;
             Log.add("script: step " + (step + 1) + " done (\"" + currentStep() + "\")");
+            gateDid = "";                    // the gate's action has been left behind by a real one
             markLine(step);
             stepsDone++;
             step++;
@@ -832,6 +850,7 @@ public final class ScriptedStrategy implements Strategy {
      */
     public boolean stepJustDone(String did) {
         if (script == null || step >= script.size() || did == null) return false;
+        gateDid = did.trim();
         // His sheet alternates a step and a check, so the line in front of Mira is usually the check for the
         // screen the gate just changed. The look goes past the checks - the same distance the value lookahead
         // uses - to the next real action, and only that action is consumed. The checks still run in their turn.
@@ -857,6 +876,22 @@ public final class ScriptedStrategy implements Strategy {
         pending = null;
         retried = false;
         return true;
+    }
+
+    /** What the gate last did on its own (the age band it chose), so the sheet's row for it is not repeated. */
+    private String gateDid = "";
+
+    /**
+     * True when this row is the action the gate has just carried out.
+     *
+     * Two ways to name the same control: by its words ("18 years and older"), or by where it sits ("the option
+     * next to '18 years and older'"). Both are the same tap, so both are consumed.
+     */
+    private boolean theGateJustDid(Step s) {
+        if (gateDid.length() == 0) return false;
+        if (Step.matches(gateDid, s.text) || Step.matches(s.text, gateDid)) return true;
+        Where w = where(s.text);
+        return w != null && (Step.matches(w.anchor, gateDid) || Step.matches(gateDid, w.anchor));
     }
 
     /** The step the run could not get past, when the screen never changed after it failed. */
@@ -903,9 +938,21 @@ public final class ScriptedStrategy implements Strategy {
         fail(now, why, hold, true);
     }
 
-    /** A check that did not hold: recorded, reported, and the run carries on to the next line. */
+    /** The screen a failure hold has already been paid on, so a run of checks does not pay it per check. */
+    private String heldOn = "";
+
+    /**
+     * A check that did not hold: recorded, reported, and the run carries on to the next line.
+     *
+     * The 10 second hold is his rule and it stays, but a screen that has already held still once does not have
+     * to prove it again for every check: eighteen checks on one settled screen cost three and a half minutes of
+     * a ten minute budget. So the hold is paid once per screen, not once per check.
+     */
     private void failCheck(Snapshot now, String why) {
-        fail(now, why, true, false);
+        String screen = now == null ? "" : now.fingerprint();
+        boolean pay = !screen.equals(heldOn);
+        if (pay) heldOn = screen;
+        fail(now, why, pay, false);
     }
 
     private void fail(Snapshot now, String why, boolean hold, boolean blocking) {
