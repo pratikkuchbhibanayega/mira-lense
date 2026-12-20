@@ -222,13 +222,20 @@ public final class MiraRun {
     }
 
     public void stop() {
-        if (engine != null) engine.stopFlag = true;
-        if (auditor != null) {
-            auditor.stopFlag = true;
-            auditor.pauseFlag = false;
+        // The safest action in the app: set the flags, say so, and let the run unwind. Nothing here may throw.
+        try {
+            if (engine != null) engine.stopFlag = true;
+            if (auditor != null) {
+                auditor.stopFlag = true;
+                auditor.pauseFlag = false;
+            }
+            status = "Stopping...";
+        } catch (Throwable ignored) {
         }
-        status = "Stopping...";
-        fire();
+        try {
+            fire();
+        } catch (Throwable ignored) {
+        }
     }
 
     public void reset() {
@@ -315,7 +322,8 @@ public final class MiraRun {
                     if (name != null) reportName = name;
                     report = runEngine.reportMd;
                     Notify.reportReady(ctx);
-                } catch (Exception e) {
+                } catch (Throwable e) {
+                    CrashLog.write(ctx, e);
                     state = State.ERROR;
                     lastError = e.getMessage() == null ? e.toString() : e.getMessage();
                     status = "Stopped: " + lastError;
@@ -492,7 +500,9 @@ public final class MiraRun {
                     Shots.adopt(ctx, shotDir, name);
                     report = md;
                     Notify.reportReady(ctx);
-                } catch (Exception e) {
+                } catch (Throwable e) {
+                    // A run that throws is a stopped run, not a crashed app: keep the trace, save what ran.
+                    CrashLog.write(ctx, e);
                     state = State.ERROR;
                     lastError = e.getMessage() == null ? e.toString() : e.getMessage();
                     status = "Stopped: " + lastError;
@@ -587,7 +597,8 @@ public final class MiraRun {
                     status = passed + " of " + results.size()
                             + (results.size() == 1 ? " case passed" : " cases passed");
                     Notify.reportReady(ctx);
-                } catch (Exception e) {
+                } catch (Throwable e) {
+                    CrashLog.write(ctx, e);
                     state = State.ERROR;
                     lastError = e.getMessage() == null ? e.toString() : e.getMessage();
                     status = "Stopped: " + lastError;

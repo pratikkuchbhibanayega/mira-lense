@@ -15,22 +15,55 @@ public final class Log {
     private static final List<Runnable> LISTENERS = new ArrayList<Runnable>();
     /** How many lines fell off the front of the buffer, so the screen can say the log starts late. */
     private static int DROPPED = 0;
+    /** The last line's text without its timestamp, so a flood of identical lines becomes one line with a count. */
+    private static String lastText = "";
+    private static int repeats = 0;
+    /** The most characters the buffer may hold, whatever the line count says: a flood must not take the app down. */
+    private static final int MAX_CHARS = 350000;
+    private static int chars = 0;
     private static final SimpleDateFormat FMT = new SimpleDateFormat("HH:mm:ss.SSS", Locale.US);
 
     private Log() {
     }
 
     public static synchronized void add(String line) {
-        LINES.add(FMT.format(new Date()) + "  " + line);
-        if (LINES.size() > MAX) {
-            int n = LINES.size() - MAX;
-            LINES.subList(0, n).clear();
-            DROPPED += n;
+        String stamp = FMT.format(new Date());
+        String text = line == null ? "" : line;
+        if (text.equals(lastText) && !LINES.isEmpty()) {
+            // The same line again: one line with a count, not a thousand lines. His run once wrote the same
+            // check a thousand times a second, and the flood is what took the app down with it.
+            repeats++;
+            String merged = stamp + "  " + text + "  (x" + (repeats + 1) + ")";
+            chars -= LINES.get(LINES.size() - 1).length();
+            LINES.set(LINES.size() - 1, merged);
+            chars += merged.length();
+            trim();
+            notifyListeners();
+            return;
         }
+        lastText = text;
+        repeats = 0;
+        String stored = stamp + "  " + text;
+        LINES.add(stored);
+        chars += stored.length();
+        trim();
+        notifyListeners();
+    }
+
+    /** Keeps the buffer inside both caps: the line count and the characters. */
+    private static void trim() {
+        while (LINES.size() > MAX || (chars > MAX_CHARS && LINES.size() > 1)) {
+            chars -= LINES.get(0).length();
+            LINES.remove(0);
+            DROPPED++;
+        }
+    }
+
+    private static void notifyListeners() {
         for (Runnable r : new ArrayList<Runnable>(LISTENERS)) {
             try {
                 r.run();
-            } catch (Exception ignored) {
+            } catch (Throwable ignored) {
             }
         }
     }
@@ -48,6 +81,9 @@ public final class Log {
     public static synchronized void clear() {
         LINES.clear();
         DROPPED = 0;
+        lastText = "";
+        repeats = 0;
+        chars = 0;
     }
 
     /** Lines that fell off the front of the buffer: the log starts late by this many. */

@@ -26,6 +26,14 @@ public class BubbleService extends Service {
 
     private static BubbleService instance;
 
+    /**
+     * Why the bubble did not start, in words a person can act on, or "".
+     *
+     * "The app will not open" and "the bubble died" used to look identical from the outside: the launcher shows
+     * nothing either way. The start screen now says which one it was.
+     */
+    public static volatile String startFailure = "";
+
     /** The bubble and its panel, so the input lookup can get the panel out of the way. */
     public static boolean collapseIfExpanded() {
         BubbleService s = instance;
@@ -80,7 +88,12 @@ public class BubbleService extends Service {
             // MiraRun fires from the engine thread, so hop to the UI thread before touching views
             h.post(new Runnable() {
                 public void run() {
-                    refreshUi();
+                    // A view can be gone by the time this runs - Stop removes the card - and a throw on the UI
+                    // thread is a crash. Refreshing the panel is never worth crashing the app for.
+                    try {
+                        refreshUi();
+                    } catch (Throwable ignored) {
+                    }
                 }
             });
         }
@@ -88,7 +101,11 @@ public class BubbleService extends Service {
 
     private final Runnable tick = new Runnable() {
         public void run() {
-            refreshUi();
+            try {
+                refreshUi();
+            } catch (Throwable ignored) {
+                // the card can be gone while a tick is in flight; a clock is not worth a crash
+            }
         }
     };
 
@@ -101,29 +118,44 @@ public class BubbleService extends Service {
     public void onCreate() {
         super.onCreate();
         instance = this;
-        wm = (WindowManager) getSystemService(WINDOW_SERVICE);
-        if (!Settings.canDrawOverlays(this)) {
-            stopSelf();
-            return;
-        }
+        // The bubble is a convenience, and it is a foreground service: a failure here must not crash the app,
+        // and it must not leave a sticky service restarting into the same failure. Stop cleanly instead.
         try {
-            if (Build.VERSION.SDK_INT >= 34) {
-                startForeground(Notify.ONGOING, Notify.ongoing(this, "Tap the dot to start a test."),
-                        android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE);
-            } else {
-                startForeground(Notify.ONGOING, Notify.ongoing(this, "Tap the dot to start a test."));
+            wm = (WindowManager) getSystemService(WINDOW_SERVICE);
+            if (!Settings.canDrawOverlays(this)) {
+                stopSelf();
+                return;
             }
-        } catch (Exception ignored) {
+            try {
+                if (Build.VERSION.SDK_INT >= 34) {
+                    startForeground(Notify.ONGOING, Notify.ongoing(this, "Tap the dot to start a test."),
+                            android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE);
+                } else {
+                    startForeground(Notify.ONGOING, Notify.ongoing(this, "Tap the dot to start a test."));
+                }
+            } catch (Exception ignored) {
+            }
+            buildBubble();
+            buildCard();
+            showBubble();
+            MiraRun.I.addListener(uiRefresh);
+        } catch (Throwable t) {
+            CrashLog.write(this, t);
+            startFailure = "The bubble did not start (" + t.getClass().getSimpleName()
+                    + "). The app still works: open it and press Start from here.";
+            try {
+                stopSelf();
+            } catch (Throwable ignored) {
+            }
         }
-        buildBubble();
-        buildCard();
-        showBubble();
-        MiraRun.I.addListener(uiRefresh);
     }
 
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
-        return START_STICKY;
+        // Not sticky: a service that crashes on restart would loop forever, and a crash loop looks to the person
+        // holding the phone like an app that will not open at all. Better a bubble that does not come back than
+        // a launcher that cannot start.
+        return START_NOT_STICKY;
     }
 
     @Override
@@ -615,6 +647,13 @@ public class BubbleService extends Service {
 
     // ---------- ui state ----------
 
+    /**
+     * Stop must be the safest action in the app, never the most dangerous one.
+     *
+     * It runs on the UI thread and only sets flags and a status line, but the status line is read by the panel
+     * and the report writer at the same moment, so nothing in it is allowed to throw: a stop that crashes is
+     * worse than a stop that takes a moment.
+     */
     private void refreshUi() {
         if (statusText == null) return;
         MiraRun.State s = MiraRun.I.state();

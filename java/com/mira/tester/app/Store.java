@@ -209,9 +209,13 @@ public final class Store {
     }
 
     /** The step log for one run, kept next to the reports so it can be shared later. */
+    /** The newest logs kept on the phone: old ones are deleted, so a long day of runs cannot fill it. */
+    private static final int KEEP_LOGS = 20;
+
     public static String saveLog(Context c, String text) {
         String name = "mira-log-" + stamp() + ".txt";
         try {
+            prune(c, "mira-log-", KEEP_LOGS);
             File f = new File(reportDir(c), name);
             FileOutputStream out = new FileOutputStream(f);
             out.write(text.getBytes("UTF-8"));
@@ -219,6 +223,26 @@ public final class Store {
             return f.getName();
         } catch (Exception e) {
             return null;
+        }
+    }
+
+    /** Keeps only the newest {@code keep} files whose names start with the prefix. */
+    private static void prune(Context c, String prefix, int keep) {
+        try {
+            File[] fs = reportDir(c).listFiles();
+            if (fs == null) return;
+            List<String> names = new ArrayList<String>();
+            for (File f : fs) if (f.getName().startsWith(prefix)) names.add(f.getName());
+            if (names.size() <= keep) return;
+            String[] arr = names.toArray(new String[0]);
+            Arrays.sort(arr);
+            for (int i = 0; i < arr.length - keep; i++) {
+                File old = new File(reportDir(c), arr[i]);
+                if (!old.delete()) {
+                    com.mira.tester.core.Log.add("storage: could not delete the old log " + arr[i]);
+                }
+            }
+        } catch (Exception ignored) {
         }
     }
 

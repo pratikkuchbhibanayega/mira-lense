@@ -315,12 +315,17 @@ public class MiraService extends AccessibilityService {
             int w = getResources().getDisplayMetrics().widthPixels;
             if (h <= 0 || w <= 0) return false;
             float x = w / 2f;
+            // A slow drag, not a fling: about a third of the screen over 400 ms, which moves roughly one
+            // screenful. A fast swipe throws the list past several cards, and the cards it flew past are the
+            // ones his checks then could not find.
+            float from = h * 0.70f;
+            float to = from - (h / 3f);
             android.graphics.Path path = new android.graphics.Path();
-            path.moveTo(x, h * 0.70f);
-            path.lineTo(x, h * 0.35f);
+            path.moveTo(x, from);
+            path.lineTo(x, to);
             android.accessibilityservice.GestureDescription.Builder b =
                     new android.accessibilityservice.GestureDescription.Builder();
-            b.addStroke(new android.accessibilityservice.GestureDescription.StrokeDescription(path, 0, 260));
+            b.addStroke(new android.accessibilityservice.GestureDescription.StrokeDescription(path, 0, 400));
             return dispatchGesture(b.build(), null, null);
         } catch (Exception e) {
             return false;

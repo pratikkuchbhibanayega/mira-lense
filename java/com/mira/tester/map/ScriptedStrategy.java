@@ -208,7 +208,25 @@ public final class ScriptedStrategy implements Strategy {
             sweep = 0;
         }
         // Expectations need no action: they are settled here, in order, so "expect" can sit between two steps.
+        // Nothing in here may loop on the same line: a check that is judged four times without advancing is
+        // recorded as failed and the run moves on, because a loop that repeats identical work forever is how a
+        // run froze and flooded its own log on his phone.
+        int judgedAt = -1;
+        int judgedAgain = 0;
         while (step < script.size()) {
+            if (step == judgedAt) {
+                judgedAgain++;
+                if (judgedAgain >= 3) {
+                    failCheck(now, "the check on \"" + script.step(step) + "\" could not be settled: it was "
+                            + "judged four times on the same screen without the run moving on");
+                    judgedAt = -1;
+                    judgedAgain = 0;
+                    return null;
+                }
+            } else {
+                judgedAt = step;
+                judgedAgain = 0;
+            }
             Step s = Step.of(script.step(step));
             if (s.kind != Step.Kind.EXPECT) break;
             String onScreen = words(now);
@@ -251,17 +269,6 @@ public final class ScriptedStrategy implements Strategy {
                     held = true;
                 }
             }
-            if (held) {
-                Log.add("script: step " + (step + 1) + " holds (\"" + s.raw + "\")");
-                markLine(step);
-                stepsDone++;
-                step++;
-                attempts = 0;
-                scrolls = 0;
-                sweep = 0;
-                retried = false;
-                continue;
-            }
             // A check is a look at the whole screen, not just the part in front: the words may be below the
             // fold. The screen is read once, top to bottom, and every check on it is then judged against that
             // reading - one sweep for the screen, not one per check, because eighteen checks each paying their
@@ -272,12 +279,23 @@ public final class ScriptedStrategy implements Strategy {
                 Log.add("expect: \"" + s.text + "\" is not in the part of the screen in front, but the whole "
                         + "screen shows it");
                 held = true;
-            } else if (reading == null && !cannotSweep.contains(whole)) {
+            } else if (!held && reading == null && !cannotSweep.contains(whole)) {
                 sweepWholeScreen(now, checksFromHere());
                 if (readings.containsKey(whole) || cannotSweep.contains(whole)) {
                     // read it back at the top of the screen, and judge this check against everything it showed
                     continue;
                 }
+            }
+            if (held) {
+                Log.add("script: step " + (step + 1) + " holds (\"" + s.raw + "\")");
+                markLine(step);
+                stepsDone++;
+                step++;
+                attempts = 0;
+                scrolls = 0;
+                sweep = 0;
+                retried = false;
+                continue;
             }
             if (!held) {
                 // A check that does not hold is recorded and the run carries on: a missing line is one fact

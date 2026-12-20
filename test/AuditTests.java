@@ -337,6 +337,9 @@ public final class AuditTests {
             return this;
         }
 
+        /** True when the content revealed below the fold disappears again at the top, as a real feed's does. */
+        boolean hideBelowOnTop = false;
+
         FakeApp below(String screen, El... els) {
             belowFold.put(screen, new ArrayList<El>(Arrays.asList(els)));
             return this;
@@ -344,6 +347,12 @@ public final class AuditTests {
 
         public boolean toTop() {
             tops++;
+            if (hideBelowOnTop) {
+                for (java.util.Map.Entry<String, List<El>> e : belowFold.entrySet()) {
+                    screens.get(e.getKey()).removeAll(e.getValue());
+                }
+                revealed.clear();
+            }
             return true;
         }
 
@@ -595,6 +604,7 @@ public final class AuditTests {
         replayPreviousTests();
         sweepUntilFoundTests();
         stopDuringSweepTests();
+        wholeScreenLoopTests();
         drawWaitTests();
         pictureAndSafetyTests();
         wordsThenButtonsTests();
@@ -2789,6 +2799,36 @@ public final class AuditTests {
 
         // the reading stops on the flag even without any other action
         ok("stop: the reading checks the flag between swipes", app.scrolls <= 4, "scrolls=" + app.scrolls);
+    }
+
+    /** His 3:44 PM log: a check the whole-screen reading found was judged forever, and the flood killed the app. */
+    static void wholeScreenLoopTests() throws Exception {
+        Log.clear();
+        FakeApp app = new FakeApp().screen("Home", text(1, "Your feed", 120));
+        app.below("Home", text(2, "Wrap up your day", 400), text(3, "Managing Worries", 500));
+        app.hideBelowOnTop = true;          // after scrolling back to the top, the cards are out of view again
+        ScriptedStrategy s = new ScriptedStrategy(null,
+                Script.parse("expect wrap up your day; expect managing worries"), "Example");
+        Tester t = tester(app, s);
+        t.run();
+        ok("loop: a check the whole-screen reading found advances the run", s.failedStep.length() == 0
+                        && s.stepsDone == 2 && s.failures.isEmpty(),
+                "failed=" + s.failedStep + " done=" + s.stepsDone + " failures=" + s.failures.size());
+        int said = 0;
+        for (String line : Log.text().split("\n")) if (line.contains("but the whole screen shows it")) said++;
+        ok("loop: it says the whole screen showed it once, not a thousand times", said <= 2, said + " lines");
+        ok("loop: the log did not flood", Log.text().length() < 60000, Log.text().length() + " characters");
+
+        // and the log itself: a thousand identical lines become one line with a count
+        Log.clear();
+        for (int i = 0; i < 1200; i++) Log.add("the same line, again");
+        String text = Log.text();
+        ok("log: identical lines are coalesced with a count",
+                text.contains("(x1200)") && text.split("\n").length == 1, text);
+        Log.clear();
+        for (int i = 0; i < 3000; i++) Log.add("a different line " + i + " " + "x".repeat(300));
+        ok("log: the buffer is capped in characters as well as lines",
+                Log.text().length() <= 400000, Log.text().length() + " characters");
     }
 
     /** A busy provider must not spend the run asleep: one or two tries, then the local path. */

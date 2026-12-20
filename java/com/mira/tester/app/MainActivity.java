@@ -50,6 +50,8 @@ public class MainActivity extends Activity {
     private TextView casesInfo;
     /** Shown only once a sheet is imported: there is nothing to clear before that. */
     private Button clearCases;
+    /** The line that says the bubble did not start, when it did not. */
+    private TextView bubbleNote;
     /** How many steps the chosen mode actually has, right where the sheet's count lives. */
     private TextView stepsInfo;
     /** The last import failure, kept until an import succeeds: a repaint must never wipe the reason away. */
@@ -160,6 +162,11 @@ public class MainActivity extends Activity {
     }
 
     private void refresh() {
+        if (bubbleNote != null) {
+            String why = com.mira.tester.app.BubbleService.startFailure;
+            bubbleNote.setText(why == null ? "" : why);
+            bubbleNote.setVisibility(why == null || why.length() == 0 ? View.GONE : View.VISIBLE);
+        }
         boolean acc = MiraService.enabled(this);
         boolean ov = Settings.canDrawOverlays(this);
         boolean notif = Build.VERSION.SDK_INT < 33
@@ -798,6 +805,12 @@ public class MainActivity extends Activity {
         }
         chips.addView(chips2);
         root.addView(chips, UiKit.full(this, UiKit.S3));
+        // Said only when the bubble failed to start: "it will not open" and "the bubble died" must not look the
+        // same from the person's side.
+        bubbleNote = UiKit.text(this, "", 11.5f, UiKit.WARN, false);
+        bubbleNote.setVisibility(View.GONE);
+        bubbleNote.setPadding(0, UiKit.dp(this, UiKit.S2), 0, 0);
+        root.addView(bubbleNote, UiKit.full(this, 0));
 
         startButton = UiKit.button(this, "Start test", UiKit.PRIMARY);
         startButton.setTextSize(15.5f);
