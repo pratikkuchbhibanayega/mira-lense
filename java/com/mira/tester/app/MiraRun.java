@@ -494,7 +494,9 @@ public final class MiraRun {
                     status = why == null || why.length() == 0 ? lead + ". Tap Get report."
                             : lead + " \u00b7 " + why;
                     Script script = "script".equals(mode) ? Store.scriptForRun(ctx) : null;
-                    String md = MapReport.build(run, appName, "script".equals(mode), script);
+                    java.util.List<com.mira.tester.audit.Cases.Band> bands = Store.stepsFromSheet(ctx)
+                            ? com.mira.tester.audit.Cases.bands(Store.casesCsv(ctx)) : null;
+                    String md = MapReport.build(run, appName, "script".equals(mode), script, bands);
                     String name = Store.saveReport(ctx, md, cont ? reportName : null);
                     if (name != null) reportName = name;
                     Shots.adopt(ctx, shotDir, name);

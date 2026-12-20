@@ -20,11 +20,22 @@ public final class MapReport {
     }
 
     public static String build(Tester t, String appName, boolean scripted, Script script) {
-        return build(t, "Mira Lens", appName, scripted, script);
+        return build(t, null, appName, scripted, script, null);
+    }
+
+    /** A sheet run also says which of his cases passed, so he does not have to count steps to find out. */
+    public static String build(Tester t, String appName, boolean scripted, Script script,
+                               java.util.List<com.mira.tester.audit.Cases.Band> bands) {
+        return build(t, null, appName, scripted, script, bands);
     }
 
     public static String build(Tester t, String product, String appName, boolean scripted, Script script) {
-        if (scripted) return steps(t, product, appName, script);
+        return build(t, product, appName, scripted, script, null);
+    }
+
+    public static String build(Tester t, String product, String appName, boolean scripted, Script script,
+                               java.util.List<com.mira.tester.audit.Cases.Band> bands) {
+        if (scripted) return steps(t, product, appName, script, bands);
         AppMap map = t.map;
         StringBuilder b = new StringBuilder();
         b.append("# ").append(product == null || product.length() == 0 ? "Mira" : product)
@@ -526,13 +537,23 @@ public final class MapReport {
         }
     }
 
+    /** A case's name cut to fit one line, without cutting a word in half. */
+    private static String shorten(String s, int max) {
+        String t = s == null ? "" : s.replace('\n', ' ').trim();
+        if (t.length() <= max) return t;
+        int cut = t.lastIndexOf(' ', max);
+        if (cut < max / 2) cut = max;
+        return t.substring(0, cut).trim() + "\u2026";
+    }
+
     /**
      * A scripted run reports as a checklist, not a map.
      *
      * He wrote the steps, so the only questions worth answering are which step broke, what was on the screen at
      * that moment, and what Mira had just done. The map of everything else is noise around that answer.
      */
-    private static String steps(Tester t, String product, String appName, Script script) {
+    private static String steps(Tester t, String product, String appName, Script script,
+                               java.util.List<com.mira.tester.audit.Cases.Band> bands) {
         StringBuilder b = new StringBuilder();
         b.append("# ").append(product == null || product.length() == 0 ? "Mira" : product)
                 .append(" \u00b7 ").append(appName).append('\n');
@@ -557,15 +578,70 @@ public final class MapReport {
             b.append("nothing ran. The script had no steps in it, so no step was carried out and nothing about "
                     + "the app was tested.\n\n");
         } else if ("script_done".equals(kind)) {
-            b.append("every step ran, and the app shows the flow finished.\n\n");
+            if (fails.isEmpty()) {
+                // A clean run leads with what it got through: that is the line he repeats to someone else.
+                b.append("every step ran and every check held: ").append(total)
+                        .append(total == 1 ? " step" : " steps")
+                        .append(sum.checks > 0 ? ", " + sum.checks + (sum.checks == 1 ? " check" : " checks") : "")
+                        .append(", nothing failed.\n\n");
+            } else {
+                b.append("every step ran, and the app shows the flow finished.\n\n");
+            }
         } else if (total == 0) {
             b.append("there was nothing to follow.\n\n");
         } else if (done >= total) {
-            b.append("every step ran, but the app does not look finished.\n\n");
+            if (fails.isEmpty()) {
+                b.append("every step ran and every check held: ").append(total)
+                        .append(total == 1 ? " step" : " steps")
+                        .append(sum.checks > 0 ? ", " + sum.checks + (sum.checks == 1 ? " check" : " checks") : "")
+                        .append(", nothing failed.\n\n");
+            } else {
+                b.append("every step ran, but the app does not look finished.\n\n");
+            }
         } else {
             b.append("stopped after step ").append(done).append(" of ").append(total).append(".\n\n");
         }
 
+        if (bands != null && !bands.isEmpty()) {
+            b.append("## Each case in the sheet\n");
+            java.util.List<Boolean> marks = t.scriptLinesDone();
+            boolean anything = false;
+            for (com.mira.tester.audit.Cases.Band band : bands) {
+                int steps = 0, checks = 0, stepsDone = 0, checksMissing = 0;
+                boolean stopped = false;
+                for (int i = band.from; i < band.from + band.count && i < script.size(); i++) {
+                    String line = script.step(i);
+                    boolean isCheck = Step.of(line).kind == Step.Kind.EXPECT;
+                    boolean passed = marks != null && i < marks.size() && Boolean.TRUE.equals(marks.get(i));
+                    boolean failed = failureAt(fails, i) != null;
+                    if (isCheck) {
+                        checks++;
+                        if (failed) checksMissing++;
+                    } else {
+                        steps++;
+                        if (passed) stepsDone++;
+                        if (failed) stopped = true;
+                    }
+                }
+                if (steps == 0) continue;
+                anything = true;
+                b.append("- ").append(band.id);
+                if (band.name.length() > 0) b.append(' ').append(shorten(band.name, 48));
+                b.append(" \u00b7 ").append(steps).append(steps == 1 ? " step" : " steps");
+                if (checks > 0) b.append(", ").append(checks).append(checks == 1 ? " check" : " checks");
+                b.append(" \u00b7 ");
+                if (stopped) b.append("stopped here");
+                else if (stepsDone == steps && checksMissing == 0) b.append("all passed");
+                else if (stepsDone == 0) b.append("not reached");
+                else if (checksMissing > 0) {
+                    b.append(checksMissing).append(checksMissing == 1 ? " check missing" : " checks missing");
+                } else {
+                    b.append(stepsDone).append(" of ").append(steps).append(" steps ran");
+                }
+                b.append('\n');
+            }
+            if (anything) b.append('\n');
+        }
         b.append("## The steps\n");
         java.util.List<Boolean> linesDone = t.scriptLinesDone();
         int now = t.scriptLineNow();

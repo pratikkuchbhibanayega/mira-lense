@@ -258,6 +258,49 @@ public final class Cases {
         return lines;
     }
 
+    /**
+     * Where each case sits in the flow, so a clean run's report can say which packs passed.
+     *
+     * His sheet is one case per pack, and a report that only numbers 35 steps makes him count them himself to
+     * find out whether the pack he cares about passed.
+     */
+    public static final class Band {
+        public final String id;
+        /** The first line of this case in flowLines order, and how many lines it owns. */
+        public final int from;
+        public final int count;
+        /** The case's first step, which is the pack's own name in his sheet. */
+        public final String name;
+
+        Band(String id, int from, int count, String name) {
+            this.id = id;
+            this.from = from;
+            this.count = count;
+            this.name = name;
+        }
+    }
+
+    public static List<Band> bands(String csv) {
+        List<Band> out = new ArrayList<Band>();
+        int at = 0;
+        for (Case k : parse(csv)) {
+            int n = 0;
+            String first = "";
+            for (Row r : k.rows) {
+                if (r.manual()) continue;
+                if (r.step.length() > 0) {
+                    if (first.length() == 0) first = r.step;
+                    n++;
+                }
+                if (r.expected.length() > 0) n++;
+            }
+            if (n == 0) continue;
+            out.add(new Band(k.id, at, n, first));
+            at += n;
+        }
+        return out;
+    }
+
     /** The same flow as a script, ready for the scripted strategy. */
     public static Script flow(String csv) {
         return Script.lines(flowLines(csv));

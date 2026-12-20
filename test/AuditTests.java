@@ -691,6 +691,7 @@ public final class AuditTests {
         failureDoesNotAbortTests();
         deepSweepTests();
         backArrowTests();
+        caseSummaryTests();
         stopDuringSweepTests();
         wholeScreenLoopTests();
         changedNothingTests();
@@ -3393,6 +3394,42 @@ public final class AuditTests {
         ok("back: with no arrow the system back is used, and no content control is pressed",
                 plain.backs >= 1 && !plain.tapIndexes.contains(4),
                 "backs=" + plain.backs + " taps=" + plain.tapIndexes + " log=" + Log.text());
+    }
+
+    /**
+     * A clean run's report has to say which of his packs passed. His sheet is one case per pack, and a report
+     * that only numbers 35 steps makes him count them to find out whether the pack he cares about passed.
+     */
+    static void caseSummaryTests() throws Exception {
+        String csv = "Case ID,Step,Expected\n"
+                + "LIB-00,tap Think Act Feel Better,A practice\n"
+                + "LIB-01,tap Sleep Sounds,Rain by the Porch\n";
+        com.mira.tester.audit.Script flow = com.mira.tester.audit.Cases.flow(csv);
+        java.util.List<com.mira.tester.audit.Cases.Band> bands = com.mira.tester.audit.Cases.bands(csv);
+        ok("report: the sheet's cases are banded in flow order",
+                bands.size() == 2 && bands.get(0).from == 0 && bands.get(0).count == 2
+                        && bands.get(1).from == 2 && bands.get(1).count == 2,
+                bands.size() + " bands");
+
+        FakeApp app = new FakeApp().screen("Home", text(1, "Library", 120),
+                el(2, "Think Act Feel Better", true, false, "", 300));
+        app.screen("Pack", text(1, "A practice", 120), el(2, "Sleep Sounds", true, false, "", 300));
+        app.screen("Sounds", text(1, "Rain by the Porch", 120));
+        app.go("Home", "Think Act Feel Better", "Pack");
+        app.go("Pack", "Sleep Sounds", "Sounds");
+        ScriptedStrategy s = new ScriptedStrategy(null, flow, "Example");
+        Tester t = tester(app, s);
+        t.run();
+        String md = MapReport.build(t, "Mira Lens", true, flow, bands);
+        ok("report: a clean run's report says each case passed",
+                s.failures.isEmpty() && md.contains("## Each case in the sheet")
+                        && md.contains("LIB-00") && md.contains("all passed")
+                        && md.contains("LIB-01"),
+                "failures=" + s.failures.size() + " md=" + md);
+        ok("report: each case line carries its counts",
+                md.contains("1 step, 1 check"), md);
+        ok("report: a clean run leads with what it got through",
+                md.contains("every step ran and every check held"), md);
     }
 
     /** His rule from 3:32 PM: Stop has to stop, inside a second, and the log must survive it. */
