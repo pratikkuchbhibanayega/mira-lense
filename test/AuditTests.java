@@ -81,6 +81,16 @@ public final class AuditTests {
         String pendingScreen = null;
         int pendingReads = 0;
 
+        /** "from|label" -> the tap number on which it finally navigates, as a flaky tab does. */
+        final Map<String, Integer> navOnTap = new LinkedHashMap<String, Integer>();
+        final Map<String, Integer> tapCounts = new LinkedHashMap<String, Integer>();
+
+        FakeApp goOnTap(String from, String label, String to, int onTap) {
+            nav.put(from + "|" + label, to);
+            navOnTap.put(from + "|" + label, onTap);
+            return this;
+        }
+
         FakeApp goLate(String from, String label, String to) {
             lateNav.put(from + "|" + label, to);
             return this;
@@ -273,6 +283,12 @@ public final class AuditTests {
                 if (tapToLeave.length() > 0 && tapToLeave.equals(e.label())) pkg = "com.other.app";
                 tapIndexes.add(e.index);
                 String next = nav.get(current + "|" + e.label());
+                if (next != null && navOnTap.containsKey(current + "|" + e.label())) {
+                    String key = current + "|" + e.label();
+                    int n = (tapCounts.containsKey(key) ? tapCounts.get(key) : 0) + 1;
+                    tapCounts.put(key, n);
+                    if (n < navOnTap.get(key)) next = null;      // this tap does nothing yet
+                }
                 if (next == null) next = navIndex.get(current + "|" + index);
                 if (next == null && lateNav.containsKey(current + "|" + e.label())) {
                     pendingScreen = lateNav.get(current + "|" + e.label());
@@ -563,6 +579,7 @@ public final class AuditTests {
         scriptedQuietTests();
         wholeScreenCheckTests();
         swipeNavigationTests();
+        replayPreviousTests();
         drawWaitTests();
         pictureAndSafetyTests();
         wordsThenButtonsTests();
@@ -1214,11 +1231,14 @@ public final class AuditTests {
         ScriptedStrategy retry = new ScriptedStrategy(null, Script.parse("tap Continue"), "Wysa");
         Tester rt = tester(dead, retry);
         rt.run();
-        ok("retry: the step is tried twice, never in a loop", dead.taps == 2, "taps=" + dead.taps);
+        // his rule from 2:32 PM: a tap that did nothing is tapped once more, and then no further
+        ok("retry: the step is tried twice, then once more, never in a loop", dead.taps == 3,
+                "taps=" + dead.taps + " log=" + Log.text());
         ok("retry: the second attempt is grounded on a fresh read, and the log says so",
                 Log.text().contains("re-grounding it once"), null);
+        ok("retry: the third attempt is the repeat, and the log says so", Log.text().contains("once more"), null);
         ok("retry: the step is recorded as failed after the retry", retry.anyFailed()
-                && retry.failures.get(0).reason.contains("twice"),
+                && retry.failures.get(0).reason.contains("three times"),
                 retry.anyFailed() ? retry.failures.get(0).reason : "no failure");
 
         // 4. a stale element is never tapped
@@ -2621,6 +2641,65 @@ public final class AuditTests {
         t2.run();
         ok("swipe: one reading still answers every check on a screen that scrolls", s2.failures.isEmpty()
                 && app2.scrolls <= 3, "failures=" + s2.failures.size() + " scrolls=" + app2.scrolls);
+    }
+
+    /** His rule: the control is nowhere, and the previous tap did nothing, so tap it once more. */
+    static void replayPreviousTests() throws Exception {
+        Tester.Listener quiet = new Tester.Listener() {
+            public void status(String text) {
+            }
+
+            public void log(String kind, String text) {
+            }
+        };
+        // a Home tap that only lands the second time, as an app that needs a moment does
+        Log.clear();
+        FakeApp app = new FakeApp()
+                .screen("Home", text(1, "Root screen", 120), el(2, "Open feed", true, false, "", 300))
+                .screen("Feed", text(1, "Your feed", 120), el(2, "Settings", true, false, "", 300))
+                .screen("Settings", text(1, "Settings page", 120));
+        app.goOnTap("Home", "Open feed", "Feed", 3);  // the first two taps do nothing, the third works
+        app.go("Feed", "Settings", "Settings");
+        ScriptedStrategy s = new ScriptedStrategy(null, Script.parse("tap Open feed; tap Settings"), "Example");
+        Tester t = tester(app, s);
+        t.run();
+        ok("replay: a step that is nowhere after a tap that did nothing is reached by tapping once more",
+                s.failedStep.length() == 0 && "Settings".equals(app.current) && t.endKind.equals("done"),
+                "failed=" + s.failedStep + " on=" + app.current + " end=" + t.endKind + " log=" + Log.text());
+        ok("replay: the step it made good is not left in the report as a failure", s.failures.isEmpty(),
+                "failures=" + s.failures.size());
+        ok("replay: the log says plainly what it did",
+                Log.text().contains("once more"), Log.text());
+
+        // a previous tap that DID move the screen is never repeated
+        Log.clear();
+        FakeApp app2 = new FakeApp()
+                .screen("Home", text(1, "Root screen", 120), el(2, "Open feed", true, false, "", 300))
+                .screen("Feed", text(1, "Your feed", 120));
+        app2.go("Home", "Open feed", "Feed");
+        ScriptedStrategy s2 = new ScriptedStrategy(null, Script.parse("tap Open feed; tap Settings"), "Example");
+        Tester t2 = tester(app2, s2);
+        t2.run();
+        int homeTaps = 0;
+        for (String label : app2.tapScreens) { /* counted below */ }
+        for (int i = 0; i < app2.tapScreens.size(); i++) if ("Home".equals(app2.tapScreens.get(i))) homeTaps++;
+        ok("replay: a tap that moved the screen is never repeated",
+                homeTaps == 1 && !Log.text().contains("once more"),
+                "homeTaps=" + homeTaps + " log=" + Log.text());
+        ok("replay: the missing step still fails, honestly",
+                s2.failedStep.contains("Settings"), s2.failedStep);
+
+        // one replay only: a second missing step does not replay the same tap again
+        Log.clear();
+        FakeApp app3 = new FakeApp()
+                .screen("Home", text(1, "Root screen", 120), el(2, "Open feed", true, false, "", 300));
+        ScriptedStrategy s3 = new ScriptedStrategy(null,
+                Script.parse("tap Open feed; tap Settings; tap Profile"), "Example");
+        Tester t3 = tester(app3, s3);
+        t3.run();
+        int mentions = Log.text().split("once more", -1).length - 1;
+        ok("replay: the retry is not a loop", mentions <= 2,
+                mentions + " mentions of once more: " + Log.text());
     }
 
     /** A busy provider must not spend the run asleep: one or two tries, then the local path. */

@@ -314,6 +314,7 @@ public final class ScriptedStrategy implements Strategy {
         }
         attempts++;
         if (attempts > 3) {
+            if (replayPrevious(now)) return null;
             fail(now, "three attempts found nothing that carries out this step");
             return null;
         }
@@ -354,6 +355,7 @@ public final class ScriptedStrategy implements Strategy {
             Log.add("script: still nothing for step " + (step + 1) + ", so Mira looks sideways");
             return new AppMap.Action("sideways", -1, "", "looking across the screen");
         }
+        if (replayPrevious(now)) return null;
         fail(now, pictureSaid.length() > 0
                 ? "not in the tree and not on the screen: nothing matches \"" + s.raw + "\" (" + pictureSaid + ")"
                 : "nothing on this screen matches \"" + s.raw + "\"");
@@ -802,7 +804,33 @@ public final class ScriptedStrategy implements Strategy {
         cannotSweep.clear();
         if (done || script == null || step >= script.size()) return;
         if (pending == null || !edge.action.key.equals(pending.key)) return;
+        if (retryReturnTo >= 0 && step == retryLine) {
+            // The replay is over, whatever it did: go back to the step that was missing and look again.
+            boolean moved = edge.navigated();
+            Log.add(moved ? "script: tapping \"" + lastActionWords + "\" once more moved the screen, so Mira "
+                    + "carries on to step " + Steps.actionAt(script, retryReturnTo)
+                    : "script: tapping \"" + lastActionWords + "\" once more changed nothing either, so Mira "
+                    + "carries on to step " + Steps.actionAt(script, retryReturnTo));
+            lastActionMoved = moved;
+            if (moved) {
+                // It worked the second time, so the step is not a failure after all: a report that kept it as
+                // one would blame the app for a tab that simply needed pressing twice.
+                undoFailure(retryLine);
+            }
+            step = retryReturnTo;
+            retryReturnTo = -1;
+            retryLine = -1;
+            pending = null;
+            attempts = 0;
+            scrolls = 0;
+            sweep = 0;
+            retried = false;
+            return;
+        }
         // Done means the screen changed, which covers a tap that landed and a field that took the text.
+        lastActionLine = step;
+        lastActionWords = currentStep();
+        lastActionMoved = edge.navigated();
         if (edge.navigated()) {
             Step landed = Step.of(currentStep());
             if (landed.kind == Step.Kind.TYPE && landed.text.length() > 0) lastValue = landed.text;
@@ -816,6 +844,7 @@ public final class ScriptedStrategy implements Strategy {
             sweep = 0;
             pending = null;
             retried = false;
+            retryUsed = false;
             return;
         }
         pending = null;
@@ -826,8 +855,16 @@ public final class ScriptedStrategy implements Strategy {
             retried = true;
             Log.add("script: step " + Steps.actionAt(script, step) + " did not move the screen; re-reading and "
                     + "re-grounding it once before giving up");
+        } else if (!retryUsed) {
+            // His rule: the tap did nothing, so tap it once more. One more attempt only, and only because the
+            // first two changed nothing - repeating a tap that DID change the screen is what could double-submit
+            // a form or press something that now means something else.
+            retryUsed = true;
+            // retried stays true: the repeat is the last attempt, so a third no-change ends the step
+            Log.add("script: the \"" + lastActionWords + "\" tap did nothing, so Mira taps \"" + lastActionWords
+                    + "\" once more");
         } else {
-            fail(null, "the screen did not change after the control was used, twice");
+            fail(null, "the screen did not change after the control was used, three times");
         }
     }
 
@@ -899,6 +936,59 @@ public final class ScriptedStrategy implements Strategy {
         if (Step.matches(gateDid, s.text) || Step.matches(s.text, gateDid)) return true;
         Where w = where(s.text);
         return w != null && (Step.matches(w.anchor, gateDid) || Step.matches(gateDid, w.anchor));
+    }
+
+    /**
+     * Runs the previous step once more, when this step's control is nowhere to be found and the previous step
+     * visibly did nothing.
+     *
+     * His case: it tapped Home, the feed did not appear, and the next step's control was nowhere. Tapping Home
+     * again is what a person does, and it is safe only because the first tap changed nothing. A repeat after a
+     * tap that DID change the screen could double-submit a form or press something that now means something
+     * else, so it is refused. One replay per step, never a loop.
+     */
+    private boolean replayPrevious(Snapshot now) {
+        if (retryUsed || retryReturnTo >= 0) return false;
+        if (lastActionMoved || lastActionLine < 0 || lastActionLine >= step) return false;
+        Step before = Step.of(script.step(lastActionLine));
+        if (before.kind != Step.Kind.TAP) return false;
+        retryUsed = true;
+        retryLine = lastActionLine;
+        retryReturnTo = step;
+        step = lastActionLine;
+        attempts = 0;
+        scrolls = 0;
+        sweep = 0;
+        retried = false;
+        pending = null;
+        Log.add("script: step " + Steps.actionAt(script, retryReturnTo) + " is not here, and the \""
+                + lastActionWords + "\" tap did nothing, so Mira taps \"" + lastActionWords + "\" once more");
+        return true;
+    }
+
+    /** A failure that a later replay made good: the line counts as done, and the failure is withdrawn. */
+    private void undoFailure(int line) {
+        String words = script.step(line);
+        int action = Steps.actionAt(script, line);
+        for (int i = failures.size() - 1; i >= 0; i--) {
+            if (failures.get(i).line == line) failures.remove(i);
+        }
+        if (failedStep.equals(words)) {
+            failedStep = failures.isEmpty() ? "" : failures.get(0).step;
+            failureScreen = failures.isEmpty() ? "" : failures.get(0).screen;
+            failureSeen = failures.isEmpty() ? "" : failures.get(0).reason;
+        }
+        if (blockedStep == action) {
+            blockedStep = 0;
+            blockedWords = "";
+            blockedFingerprint = "";
+        }
+        if (lineDone.size() > line && Boolean.TRUE.equals(lineDone.get(line))) return;
+        while (lineDone.size() <= line) lineDone.add(Boolean.FALSE);
+        lineDone.set(line, Boolean.TRUE);
+        stepsDone++;
+        Log.add("script: \"" + words + "\" worked when it was tapped once more, so step " + action
+                + " counts as done and its failure is withdrawn");
     }
 
     /** The step the run could not get past, when the screen never changed after it failed. */
@@ -979,13 +1069,23 @@ public final class ScriptedStrategy implements Strategy {
         StringBuilder seen = new StringBuilder(words(now));
         String picture = pictureWords(now);
         if (picture.length() > 0) seen.append(' ').append(picture);
-        int scrolls = 0;
         String lastText = words(now);
+        int swipes = 0;
+        String why = "";
         try {
-            for (int i = 0; i < 2; i++) {
-                if (!ui.scroll()) break;
+            // How far a screen scrolls is measured, not assumed: the accessibility "scrollable" flag is only a
+            // hint and his feed's list does not set it. Swipe inside the content and compare: new words mean it
+            // scrolls, the same words mean it does not, a new screen means the swipe was wrong and is undone.
+            while (swipes < SWIPE_CAP) {
+                if (!ui.scroll()) {
+                    why = "the screen would not take a swipe";
+                    break;
+                }
                 Snapshot s = ui.read();
-                if (s == null) break;
+                if (s == null) {
+                    why = "the screen could not be read after a swipe";
+                    break;
+                }
                 if (!identity(s).equals(here)) {
                     // The swipe moved the app instead of the page. Put it back, and never judge a check from
                     // another screen's words.
@@ -998,20 +1098,25 @@ public final class ScriptedStrategy implements Strategy {
                     return;
                 }
                 String text = words(s);
-                if (text.equals(lastText)) break;          // nothing below: no second scroll needed
+                if (text.equals(lastText)) {
+                    why = "the next swipe changed nothing";
+                    break;
+                }
                 lastText = text;
-                scrolls++;
+                swipes++;
                 seen.append(' ').append(text);
                 String p = pictureWords(s);
                 if (p.length() > 0) seen.append(' ').append(p);
             }
+            if (why.length() == 0 && swipes >= SWIPE_CAP) why = "the cap of " + SWIPE_CAP + " swipes was reached";
             ui.toTop();
             Snapshot top = ui.read();
             if (top != null && identity(top).equals(here)) {
                 seen.append(' ').append(words(top));
                 readings.put(here, seen.toString());
-                Log.add("expect: read the whole screen (" + scrolls + (scrolls == 1 ? " scroll" : " scrolls")
-                        + "), " + seen.length() + " characters, so every check on it is judged on all of it");
+                Log.add("expect: read the whole screen (" + swipes + (swipes == 1 ? " swipe" : " swipes")
+                        + (why.length() == 0 ? "" : "; " + why) + "), " + seen.length()
+                        + " characters, so every check on it is judged on all of it");
             } else if (top != null) {
                 restoreTo(here);
                 cannotSweep.add(here);
@@ -1039,6 +1144,19 @@ public final class ScriptedStrategy implements Strategy {
         return false;
     }
 
+    /** The last action step Mira carried out, and whether it moved the screen at all. */
+    private int lastActionLine = -1;
+    private String lastActionWords = "";
+    private boolean lastActionMoved = true;
+
+    /** One replay of a previous step per step, and the line to come back to when it is done. */
+    private boolean retryUsed;
+    private int retryLine = -1;
+    private int retryReturnTo = -1;
+
+    /** The most swipes one reading takes, so a screen that keeps growing cannot eat the run's time. */
+    private static final int SWIPE_CAP = 6;
+
     /** The screen a failure hold has already been paid on, so a run of checks does not pay it per check. */
     private String heldOn = "";
 
@@ -1057,6 +1175,21 @@ public final class ScriptedStrategy implements Strategy {
     }
 
     private void fail(Snapshot now, String why, boolean hold, boolean blocking) {
+        if (retryReturnTo >= 0 && step == retryLine) {
+            // The step being replayed cannot be carried out on this screen any more. That is not a new failure:
+            // it already ran, so the replay is abandoned and the step that was missing is looked at again.
+            Log.add("script: \"" + lastActionWords + "\" could not be tapped again on this screen, so Mira goes "
+                    + "back to step " + Steps.actionAt(script, retryReturnTo));
+            step = retryReturnTo;
+            retryReturnTo = -1;
+            retryLine = -1;
+            attempts = 0;
+            scrolls = 0;
+            sweep = 0;
+            pending = null;
+            retried = false;
+            return;
+        }
         if (hold && stiller != null) {
             Snapshot still;
             try {
