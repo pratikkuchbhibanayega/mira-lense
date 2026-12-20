@@ -39,6 +39,8 @@ public final class AuditTests {
         int taps = 0, types = 0, scrolls = 0, backs = 0, reads = 0, launches = 0, tops = 0, sideways = 0;
         /** Reads that come back with nothing at all, as a window mid-draw or an app with no accessibility does. */
         int emptyFirst = 0;
+        /** How long one read takes, as a slow phone's does: the sweep's clock is wall clock, so this matters. */
+        int readDelayMs = 0;
         /** After this many taps the screen reads empty, as a window that has gone away does. */
         int emptyAfterTaps = -1;
         /** Optional shared log, so a test can prove what happened before what. */
@@ -196,6 +198,12 @@ public final class AuditTests {
         public Snapshot read() {
             reads++;
             generation++;
+            if (readDelayMs > 0) {
+                try {
+                    Thread.sleep(readDelayMs);
+                } catch (InterruptedException ignored) {
+                }
+            }
             if (selfChange.containsKey(current)) {
                 Long at = selfChangeAt.get(current);
                 if (at == null) selfChangeAt.put(current, System.currentTimeMillis());
@@ -603,6 +611,7 @@ public final class AuditTests {
         swipeNavigationTests();
         replayPreviousTests();
         sweepUntilFoundTests();
+        sweepProgressBoundTests();
         stopDuringSweepTests();
         wholeScreenLoopTests();
         changedNothingTests();
@@ -2760,6 +2769,82 @@ public final class AuditTests {
         ok("sweep: one unchanged swipe is not enough to stop, two are",
                 flat.scrolls == 2 && Log.text().contains("two swipes in a row showed nothing new"),
                 "scrolls=" + flat.scrolls + " log=" + Log.text());
+    }
+
+    /**
+     * His rule at 4:56 PM: the bound on one reading is ten seconds without progress, not ten seconds in total,
+     * with a hard ceiling of twenty seconds on top.
+     *
+     * A twelve-card grid needs more swipes than a total bound of ten seconds allowed, so the reading stopped
+     * part way, still said "read top to bottom", and the checks below the fold failed. A screen that has stopped
+     * moving must still cost about ten seconds and no more.
+     */
+    static void sweepProgressBoundTests() throws Exception {
+        long stall = ScriptedStrategy.sweepStallMs, ceiling = ScriptedStrategy.sweepCeilingMs;
+        try {
+            // a slow phone: every read costs time, and every swipe still shows a card that was not there before
+            Log.clear();
+            ScriptedStrategy.sweepStallMs = 3000;
+            ScriptedStrategy.sweepCeilingMs = 60000;
+            FakeApp slow = new FakeApp().screen("Home", text(1, "Your feed", 120));
+            slow.readDelayMs = 200;
+            slow.belowInRounds("Home",
+                    new ArrayList<El>(Arrays.asList(text(3, "Card one", 200))),
+                    new ArrayList<El>(Arrays.asList(text(4, "Card two", 250))),
+                    new ArrayList<El>(Arrays.asList(text(5, "Card three", 300))),
+                    new ArrayList<El>(Arrays.asList(text(6, "Card four", 350))),
+                    new ArrayList<El>(Arrays.asList(text(7, "Card five", 400))),
+                    new ArrayList<El>(Arrays.asList(text(8, "Card six", 450))));
+            ScriptedStrategy s = new ScriptedStrategy(null,
+                    Script.parse("expect your feed; expect card six"), "Example");
+            Tester t = tester(slow, s);
+            t.run();
+            ok("sweep bound: a list that keeps showing new cards is read to the end",
+                    s.failures.isEmpty() && Log.text().contains("every check on this screen was found"),
+                    "failures=" + s.failures.size() + " scrolls=" + slow.scrolls + " log=" + Log.text());
+            ok("sweep bound: no stall is reported while the page is still moving",
+                    !Log.text().contains("found nothing new"), Log.text());
+
+            // a screen that has stopped moving ends the reading on the stall clock
+            Log.clear();
+            ScriptedStrategy.sweepStallMs = 700;
+            FakeApp still = new FakeApp().screen("Home", text(1, "Your feed", 120));
+            still.readDelayMs = 600;
+            ScriptedStrategy s2 = new ScriptedStrategy(null,
+                    Script.parse("expect a card that is not there"), "Example");
+            Tester t2 = tester(still, s2);
+            t2.run();
+            ok("sweep bound: a still screen ends the reading on the stall clock",
+                    Log.text().contains("found nothing new for"), Log.text());
+            ok("sweep bound: a still screen is not swiped ten times", still.scrolls <= 3,
+                    "scrolls=" + still.scrolls);
+
+            // the hard ceiling still ends a screen that never stops producing words
+            Log.clear();
+            ScriptedStrategy.sweepStallMs = 10000;
+            ScriptedStrategy.sweepCeilingMs = 1200;
+            FakeApp endless = new FakeApp().screen("Home", text(1, "Your feed", 120));
+            endless.belowInRounds("Home",
+                    new ArrayList<El>(Arrays.asList(text(3, "Card one", 200))),
+                    new ArrayList<El>(Arrays.asList(text(4, "Card two", 250))),
+                    new ArrayList<El>(Arrays.asList(text(5, "Card three", 300))),
+                    new ArrayList<El>(Arrays.asList(text(6, "Card four", 350))),
+                    new ArrayList<El>(Arrays.asList(text(7, "Card five", 400))),
+                    new ArrayList<El>(Arrays.asList(text(8, "Card six", 450))),
+                    new ArrayList<El>(Arrays.asList(text(9, "Card seven", 500))),
+                    new ArrayList<El>(Arrays.asList(text(10, "Card eight", 550))));
+            ScriptedStrategy s3 = new ScriptedStrategy(null,
+                    Script.parse("expect your feed; expect card eight"), "Example");
+            Tester t3 = tester(endless, s3);
+            t3.run();
+            ok("sweep bound: the ceiling ends a screen that never stops growing",
+                    Log.text().contains("hit its ceiling"), Log.text());
+            ok("sweep bound: the ceiling bites before the swipe cap", endless.scrolls < 10,
+                    "scrolls=" + endless.scrolls);
+        } finally {
+            ScriptedStrategy.sweepStallMs = stall;
+            ScriptedStrategy.sweepCeilingMs = ceiling;
+        }
     }
 
     /** His rule from 3:32 PM: Stop has to stop, inside a second, and the log must survive it. */

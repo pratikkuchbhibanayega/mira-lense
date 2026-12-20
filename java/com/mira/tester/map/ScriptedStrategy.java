@@ -1175,9 +1175,15 @@ public final class ScriptedStrategy implements Strategy {
             // It stops when every check this screen still has to answer is in what has been read, or when two
             // swipes in a row show nothing new - one unchanged swipe can happen in the middle of a card, with
             // more of the same card underneath it.
+            long lastProgressAt = startedAt;
             while (swipes < SWIPE_CAP) {
-                if (System.currentTimeMillis() - startedAt > SWEEP_MS) {
-                    why = "the reading took longer than " + (SWEEP_MS / 1000) + " s";
+                long at = System.currentTimeMillis();
+                if (at - startedAt > sweepCeilingMs) {
+                    why = "the reading hit its ceiling of " + (sweepCeilingMs / 1000) + " s";
+                    break;
+                }
+                if (at - lastProgressAt > sweepStallMs) {
+                    why = "the reading found nothing new for " + (sweepStallMs / 1000) + " s";
                     break;
                 }
                 if (!ui.scroll()) {
@@ -1215,6 +1221,7 @@ public final class ScriptedStrategy implements Strategy {
                 }
                 unchanged = 0;
                 lastText = text;
+                lastProgressAt = System.currentTimeMillis();
                 swipes++;
                 seen.append(' ').append(text);
                 String shot = swipePicture(swipes, now.title());
@@ -1367,8 +1374,17 @@ public final class ScriptedStrategy implements Strategy {
 
     /** The most swipes one reading takes, so a screen that keeps growing cannot eat the run's time. */
     private static final int SWIPE_CAP = 10;
-    /** The longest one screen's reading may take, wall clock: his rule, about ten seconds, not minutes. */
-    private static final long SWEEP_MS = 10000;
+    /**
+     * Ten seconds without progress ends the reading, not ten seconds in total.
+     *
+     * His rule was that one screen must never cost minutes, but a total bound also cut a long list short: a
+     * twelve-card grid needs more swipes than ten seconds allows, and the checks below the fold then failed.
+     * The clock now runs from the last swipe that showed something new, so a list that keeps yielding cards is
+     * read to its end, and a screen that has stopped moving still costs about ten seconds and no more.
+     */
+    public static long sweepStallMs = 10000;
+    /** The hard ceiling on one reading, wall clock: a screen that keeps producing words cannot eat the budget. */
+    public static long sweepCeilingMs = 20000;
     /** How long a swipe is given to move the page before the screen is read: the gesture is dispatched, not run. */
     private static final long SWIPE_SETTLE_MS = 450;
 

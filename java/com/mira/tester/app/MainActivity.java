@@ -559,6 +559,7 @@ public class MainActivity extends Activity {
         }
         Store.saveCasesCsv(this, csv);
         Store.saveCasesSource(this, source == null ? "" : source);
+        updateClear();
         if (casesInfo != null) {
             casesInfo.setText("Imported " + cases.size() + (cases.size() == 1 ? " case" : " cases") + " · "
                     + steps + (steps == 1 ? " step" : " steps")
@@ -569,11 +570,21 @@ public class MainActivity extends Activity {
         refreshSteps();
     }
 
+    /**
+     * The Clear control follows the sheet, and only one thing decides that.
+     *
+     * It used to be decided in refreshCases alone, and an import did not call it: the button was built
+     * hidden while no sheet was on the phone, and stayed hidden after the sheet arrived, so he had a count
+     * line saying "Imported 1 case" and no way to clear it.
+     */
+    private void updateClear() {
+        if (clearCases == null) return;
+        clearCases.setVisibility(Store.casesCsv(this).length() == 0 ? View.GONE : View.VISIBLE);
+    }
+
     private void refreshCases() {
         if (casesInfo == null) return;
-        if (clearCases != null) {
-            clearCases.setVisibility(Store.casesCsv(this).length() == 0 ? View.GONE : View.VISIBLE);
-        }
+        updateClear();
         if (casesError.length() > 0) {
             // The reason stays on screen until an import works. A repaint that replaced it with "No sheet
             // imported yet" is how a 403 left him at 0 steps with nothing saying why.
@@ -753,9 +764,22 @@ public class MainActivity extends Activity {
         LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
         clp.leftMargin = UiKit.dp(this, UiKit.S2);
-        importRow.addView(clearCases, clp);
-        clearCases.setVisibility(Store.casesCsv(this).length() == 0 ? View.GONE : View.VISIBLE);
-        scriptBox.addView(importRow);
+        updateClear();
+        // A horizontal row clips what does not fit instead of wrapping it, so on a narrow phone or at a
+        // large font Clear gets a line of its own rather than being pushed off the card edge.
+        boolean narrowImport = getResources().getConfiguration().fontScale >= 1.2f
+                || Math.round(getResources().getDisplayMetrics().widthPixels
+                        / getResources().getDisplayMetrics().density) < 360;
+        if (narrowImport) {
+            scriptBox.addView(importRow);
+            LinearLayout clearRow = UiKit.row(this);
+            clearRow.setPadding(0, UiKit.dp(this, UiKit.S2), 0, 0);
+            clearRow.addView(clearCases);
+            scriptBox.addView(clearRow);
+        } else {
+            importRow.addView(clearCases, clp);
+            scriptBox.addView(importRow);
+        }
         caseLink = UiKit.field(this, "", 1, false, false);
         caseLink.setHint("or paste a published sheet link");
         scriptBox.addView(caseLink);
