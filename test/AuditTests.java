@@ -3214,6 +3214,56 @@ public final class AuditTests {
                 app2.tapIndexes.size() == 1 && app2.tapIndexes.get(0) == 2,
                 "taps=" + app2.tapIndexes + " log=" + Log.text());
 
+        // the picture obeys the same rule: a line reading "Sleep" is not "Sleep Sounds"
+        Log.clear();
+        PagedApp pic = new PagedApp();
+        pic.screen("Home", text(1, "Library", 120), el(2, "Card A", true, false, "", 600),
+                el(3, "Card C", true, false, "", 1000), el(4, "Card B", true, false, "", 1400));
+        pic.deepFrom = 800;
+        pic.screen("Sounds", text(1, "Sleep Sounds", 120));
+        pic.picture = new ArrayList<com.mira.tester.audit.Seen>();
+        pic.picture.add(new com.mira.tester.audit.Seen("Sleep", 60, 200, 300, 260));
+        pic.deepPicture = new ArrayList<com.mira.tester.audit.Seen>();
+        pic.deepPicture.add(new com.mira.tester.audit.Seen("Sleep Sounds", 60, 500, 460, 560));
+        pic.tapAtGoesTo = "Sounds";
+        ScriptedStrategy s5 = new ScriptedStrategy(null,
+                Script.parse("expect card a; tap Sleep Sounds"), "Example");
+        s5.setEye(pic.eye());
+        Tester t5 = tester(pic, s5);
+        t5.run();
+        ok("picture: a shorter line is a miss, and the reading's place is used instead",
+                s5.failures.isEmpty() && pic.tapPoints.contains("260,530"),
+                "failures=" + s5.failures.size() + " points=" + pic.tapPoints + " log=" + Log.text());
+
+        Log.clear();
+        PagedApp pic2 = new PagedApp();
+        pic2.screen("Home", text(1, "Library", 120), el(2, "Card A", true, false, "", 600));
+        pic2.screen("Sleep", text(1, "Sleep", 120));
+        pic2.picture = new ArrayList<com.mira.tester.audit.Seen>();
+        pic2.picture.add(new com.mira.tester.audit.Seen("Sleep", 60, 200, 300, 260));
+        pic2.picture.add(new com.mira.tester.audit.Seen("Sleep Sounds", 60, 500, 460, 560));
+        pic2.tapAtGoesTo = "Sleep";
+        ScriptedStrategy s6 = new ScriptedStrategy(null, Script.parse("expect card a; tap Sleep"), "Example");
+        s6.setEye(pic2.eye());
+        Tester t6 = tester(pic2, s6);
+        t6.run();
+        ok("picture: the exact line is the one tapped", s6.failures.isEmpty() && pic2.tapPoints.contains("180,230"),
+                "failures=" + s6.failures.size() + " points=" + pic2.tapPoints + " log=" + Log.text());
+
+        // nothing on the picture carries the whole target: a failure with a reason, never the closest line
+        Log.clear();
+        PagedApp pic3 = new PagedApp();
+        pic3.screen("Home", text(1, "Library", 120));
+        pic3.picture = new ArrayList<com.mira.tester.audit.Seen>();
+        pic3.picture.add(new com.mira.tester.audit.Seen("Sleep", 60, 200, 300, 260));
+        ScriptedStrategy s7 = new ScriptedStrategy(null, Script.parse("tap Sleep Sounds"), "Example");
+        s7.setEye(pic3.eye());
+        Tester t7 = tester(pic3, s7);
+        t7.run();
+        ok("picture: a target the picture never carries fails, and nothing is tapped",
+                s7.failedCount() == 1 && pic3.tapPoints.isEmpty(),
+                "failures=" + s7.failedCount() + " points=" + pic3.tapPoints + " log=" + Log.text());
+
         // "tap back" on the first screen of the run: nothing to go back to, and no blind tap
         Log.clear();
         FakeApp root = new FakeApp().screen("Home", text(1, "Your feed", 120));

@@ -49,7 +49,12 @@ public final class Picture {
                 squashed.add(s);
                 continue;
             }
-            if (covers(have, want) || covers(want, have)) loose.add(s);
+            // One way only, the same rule as the tree: every word of the target has to be in the line, in
+            // order, and a line with fewer words than the target is a miss. His run at 19:14 tapped a line
+            // reading "Sleep" for the step "tap Sleep Sounds", because the other direction was still allowed
+            // here after it had been taken out of the tree matcher.
+            if (words(s.text).size() < words(wanted).size()) continue;
+            if (covers(have, want) && inOrder(have, want)) loose.add(s);
         }
         Seen best = pick(exact);
         if (best == null) best = pick(squashed);
@@ -73,6 +78,25 @@ public final class Picture {
             if (a > b || (a == b && s.t > best.t)) best = s;
         }
         return best;
+    }
+
+    /** True when every word of the target appears in the line, in that order. */
+    static boolean inOrder(String have, String want) {
+        List<String> hw = words(have);
+        List<String> ww = words(want);
+        int at = 0;
+        for (String w : ww) {
+            int found = -1;
+            for (int i = at; i < hw.size(); i++) {
+                if (hw.get(i).equals(w)) {
+                    found = i;
+                    break;
+                }
+            }
+            if (found < 0) return false;
+            at = found + 1;
+        }
+        return true;
     }
 
     /** The text with every space removed, so a reader that drops the gaps still matches. */
