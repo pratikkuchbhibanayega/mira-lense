@@ -6,9 +6,9 @@ import java.util.List;
 /**
  * A script in plain words, turned into steps.
  *
- * He writes "open the app, search for a red shirt, add it to the cart, go to checkout" and Mira walks those
- * steps. The words are kept exactly as he wrote them, because the report quotes the step that broke back to
- * him in his own language.
+ * He writes one step per line and Mira walks those steps. The words are kept exactly as he wrote them, because
+ * the report quotes the step that broke back to him in his own language, and because a control can be called
+ * anything - commas included.
  */
 public final class Script {
 
@@ -48,16 +48,17 @@ public final class Script {
         return new Script(out);
     }
 
+    /**
+     * One line is one step, or several when he separates them with a semicolon.
+     *
+     * Nothing else splits a step. His sheet has a row "tap Think, Act, Feel Better" - the pack on his screen is
+     * called that - and splitting it on the commas ran three steps instead of one: the tap went to "Act", and
+     * "Feel Better" tapped the page's own title three times and failed the case. A control's name is whatever he
+     * wrote, so a comma, an "and", a "then" or an arrow inside a step is part of the target, not a separator.
+     */
     private static String[] splitLine(String line) {
         if (line == null) return new String[0];
-        String s = line;
-        s = s.replace(" -> ", "\n").replace("->", "\n").replace(" \u2192 ", "\n").replace("\u2192", "\n");
-        s = s.replaceAll("(?i)\\s+then\\s+", "\n");
-        s = s.replaceAll("(?i)\\s+after that,?\\s+", "\n");
-        s = s.replaceAll("(?i)\\s+and then\\s+", "\n");
-        if (s.split("\n").length == 1) s = s.replace(";", "\n");
-        if (s.split("\n").length == 1 && s.indexOf(',') > 0) s = s.replace(",", "\n");
-        return s.split("\n");
+        return line.replace(";", "\n").split("\n");
     }
 
     private static String clean(String s) {

@@ -272,6 +272,9 @@ public final class ScriptedStrategy implements Strategy {
             done = true;
             return null;
         }
+        // A screen that comes up is a new visit: his Library reorders its tool packs by what he opened last, so
+        // the places read on the last visit are dead the moment he leaves and comes back.
+        if (now != null) visitKey(identity(now));
         // A row the gate has just carried out is never tapped again, even when the sheet names the control by
         // where it sits ("the option next to '18 years and older'"): that row is the same action.
         while (step < script.size()) {
@@ -396,8 +399,13 @@ public final class ScriptedStrategy implements Strategy {
             String whole = identity(now);
             String reading = readings.get(whole);
             if (reading != null && Step.passes(reading, s.text)) {
+                int at = foundDepth(s.text);
                 Log.add("expect: \"" + s.text + "\" is not in the part of the screen in front, but the whole "
-                        + "screen shows it");
+                        + "screen shows it"
+                        + (at > 0 ? " (" + at + (at == 1 ? " swipe" : " swipes") + " down the screen)" : ""));
+                if (at > 0 && !swipeEvidence.containsKey(s.text)) {
+                    swipeEvidence.put(s.text, at + (at == 1 ? " swipe" : " swipes") + " down the screen");
+                }
                 held = true;
             } else if (!held && reading == null && !cannotSweep.contains(whole)) {
                 sweepWholeScreen(now, checksFromHere());
@@ -490,33 +498,56 @@ public final class ScriptedStrategy implements Strategy {
                 pending = byReading;
                 return byReading;
             }
+            if (searchedFully) {
+                searchedFully = false;
+                fail(now, "nothing on this screen matches \"" + s.raw + "\" (the whole screen was looked over)");
+                return null;
+            }
         }
         // Nothing on the visible screen matches. Before calling the step broken, sweep the screen the way a
         // person would: down, down again, back to the top, then sideways. Each move is checked on the next
         // read, so a control below the fold or off to the side is found instead of reported missing. A screen
         // the reading already scrolled counts as scrollable even when no node admits to it: his feed's list
         // does not set the flag, which is why a row the reading had found was reported missing.
-        // How far down to look: as deep as the reading went on this screen, and two swipes on a screen nobody has
-        // read yet. Looking only two swipes down a screen the reading walked three swipes down is how the
-        // reading's own work got thrown away a second time.
+        // How far down to look. His Library reorders its packs by what he opened last, so a row that was one
+        // swipe down last run can be six down this run: the look goes to eight swipes, and stops early once two
+        // looks in a row show nothing new, so the cost is only paid when a row is genuinely far down.
         boolean scrolls = canScroll(now) || screenScrolls(identity(now));
-        int down = screenScrolls(identity(now)) ? 4 : 2;
+        int down = LOOK_DOWN;
         if (scrolls && sweep < down + 2) {
-            sweep++;
-            if (sweep <= down) {
+            String text = words(now);
+            if (sweep == 0) {
+                lookLast = text;
+                lookSame = 0;
+            } else if (text.equals(lookLast)) {
+                lookSame++;
+            } else {
+                lookSame = 0;
+                lookLast = text;
+            }
+            if (sweep < down && lookSame < 2) {
+                sweep++;
                 attempts = 0;            // a look further down the screen is progress, not a failed attempt
                 Log.add("script: nothing on this screen matches step " + Steps.actionAt(script, step)
                         + ", so Mira scrolls down to look (" + sweep + " of " + down + ")");
                 return new AppMap.Action("scroll", -1, "", "looking down the screen for this control");
             }
-            if (sweep == down + 1) {
+            if (sweep < down + 1) {
+                sweep = down + 1;
                 attempts = 0;
+                if (lookSame >= 2) {
+                    Log.add("script: the screen stopped moving, so Mira stops looking down for step "
+                            + Steps.actionAt(script, step));
+                }
                 Log.add("script: still nothing for step " + Steps.actionAt(script, step) + ", so Mira goes back to the top");
                 return new AppMap.Action("totop", -1, "", "back to the top of the screen");
             }
-            attempts = 0;
-            Log.add("script: still nothing for step " + Steps.actionAt(script, step) + ", so Mira looks sideways");
-            return new AppMap.Action("sideways", -1, "", "looking across the screen");
+            if (sweep < down + 2) {
+                sweep = down + 2;
+                attempts = 0;
+                Log.add("script: still nothing for step " + Steps.actionAt(script, step) + ", so Mira looks sideways");
+                return new AppMap.Action("sideways", -1, "", "looking across the screen");
+            }
         }
         if (replayPrevious(now)) return null;
         fail(now, pictureSaid.length() > 0
@@ -981,6 +1012,7 @@ public final class ScriptedStrategy implements Strategy {
                 + (depth == 0 ? "on this screen" : depth + (depth == 1 ? " swipe" : " swipes") + " down")
                 + ", so Mira goes back to that place and looks again");
         try {
+            // The place the reading kept, one swipe past it in case the page has shifted a little since.
             for (int i = 0; i <= depth + 1; i++) {
                 if (i > 0) {
                     if (stopped() || !ui.scroll()) break;
@@ -1000,16 +1032,64 @@ public final class ScriptedStrategy implements Strategy {
                     return hit;
                 }
             }
+            // The order of a list changes between runs - his Library reorders its packs by what he opened last -
+            // so a place that no longer holds the line is not a stale place to report: the screen is looked over,
+            // down first and then again from the top, because the row may have moved either way.
+            Log.add("script: the reading's place no longer holds \"" + s.raw + "\", so Mira looks the screen "
+                    + "over: down from here, then from the top");
+            AppMap.Action found = scanDown(s, here, LOOK_DOWN);
+            if (found != null) return found;
             if (!stopped()) {
                 ui.toTop();
                 pause(SWIPE_SETTLE_MS);
             }
+            found = scanDown(s, here, LOOK_DOWN);
+            if (found != null) return found;
+            searchedFully = true;
         } catch (Exception e) {
             Log.add("script: going back to where the reading saw \"" + s.raw + "\" failed ("
                     + (e.getMessage() == null ? e.toString() : e.getMessage()) + ")");
         }
-        Log.add("script: the reading saw \"" + s.raw + "\" but it is not at that place any more, so Mira looks "
-                + "the way it always does");
+        Log.add("script: \"" + s.raw + "\" was not found anywhere on this screen, so the step is judged on that");
+        return null;
+    }
+
+    /** Looks down the screen for the step's control, up to max swipes, stopping once the page stops moving. */
+    private AppMap.Action scanDown(Step s, String here, int max) {
+        String last = "";
+        int same = 0;
+        for (int i = 0; i <= max; i++) {
+            Snapshot cur;
+            try {
+                if (i > 0) {
+                    if (stopped() || !ui.scroll()) break;
+                    pause(SWIPE_SETTLE_MS);
+                }
+                cur = ui.read();
+            } catch (Exception e) {
+                break;
+            }
+            if (cur == null) break;
+            if (!identity(cur).equals(here)) {
+                restoreTo(here);
+                break;
+            }
+            AppMap.Action hit = inFront(cur, s);
+            if (hit != null) {
+                Log.add("script: the search found \"" + s.raw + "\" "
+                        + (i == 0 ? "at the top of the screen" : i + (i == 1 ? " swipe" : " swipes") + " down")
+                        + ", so Mira taps it there");
+                return hit;
+            }
+            String text = words(cur);
+            if (text.equals(last)) {
+                same++;
+                if (same >= 2) break;         // the page has stopped moving: no point going further
+            } else {
+                same = 0;
+                last = text;
+            }
+        }
         return null;
     }
 
@@ -1331,6 +1411,27 @@ public final class ScriptedStrategy implements Strategy {
     private final java.util.Map<String, java.util.List<String[]>> seenAt =
             new java.util.HashMap<String, java.util.List<String[]>>();
 
+    /**
+     * The visit a sighting belongs to.
+     *
+     * His Library reorders its tool packs by what he opened last, so a position is only good for the visit it
+     * was read in: a screen he comes back to is a new visit, and the places from the old one are dead.
+     */
+    private int visit = 0;
+    private String visitScreen = "";
+
+    private String visitKey(String screen) {
+        if (!screen.equals(visitScreen)) {
+            visit++;
+            visitScreen = screen;
+            foundAt.clear();          // where a check was found belongs to the visit it was read in
+        }
+        return screen + "#" + visit;
+    }
+
+    /** Where each check was found, as swipes down the screen, for the report to say where it was read. */
+    public final java.util.Map<String, Integer> foundAt = new java.util.LinkedHashMap<String, Integer>();
+
     /** Keeps where a line was seen. Depth 0 is the screen as it stood, 1 and up are swipes down. */
     private void remember(String screen, int depth, String text) {
         if (screen == null || screen.length() == 0 || text == null || text.length() == 0) return;
@@ -1343,9 +1444,24 @@ public final class ScriptedStrategy implements Strategy {
         marks.add(new String[]{String.valueOf(depth), text});
     }
 
+    /** Records the place a check was found at, the first time it is found. */
+    private void noteFound(String text, int depth, java.util.List<String> checks) {
+        if (checks == null) return;
+        for (String check : checks) {
+            if (foundAt.containsKey(check)) continue;
+            if (Step.passes(text, check)) foundAt.put(check, depth);
+        }
+    }
+
+    /** Where on the screen a check was found: 0 for what was in front, or how many swipes down. */
+    public int foundDepth(String check) {
+        Integer at = foundAt.get(check);
+        return at == null ? -1 : at;
+    }
+
     /** How far down the screen the reading saw this line, or -1 when it never did. */
     private int depthOf(String screen, String text) {
-        java.util.List<String[]> marks = seenAt.get(screen);
+        java.util.List<String[]> marks = seenAt.get(visitKey(screen));
         if (marks == null) return -1;
         for (String[] m : marks) {
             if (Step.passes(m[1], text)) return Integer.parseInt(m[0]);
@@ -1355,7 +1471,7 @@ public final class ScriptedStrategy implements Strategy {
 
     /** True when the reading proved this screen scrolls, whatever the accessibility tree says. */
     private boolean screenScrolls(String screen) {
-        java.util.List<String[]> marks = seenAt.get(screen);
+        java.util.List<String[]> marks = seenAt.get(visitKey(screen));
         if (marks == null) return false;
         for (String[] m : marks) if (!"0".equals(m[0])) return true;
         return false;
@@ -1390,13 +1506,15 @@ public final class ScriptedStrategy implements Strategy {
         if (ui == null || now == null) return;
         String here = identity(now);
         if (cannotSweep.contains(here)) return;
+        String visitHere = visitKey(here);
         java.util.List<String> swipeShots = new java.util.ArrayList<String>();
         java.util.List<String> swipeTexts = new java.util.ArrayList<String>();
         StringBuilder seen = new StringBuilder(words(now));
         String picture = pictureWords(now);
         if (picture.length() > 0) seen.append(' ').append(picture);
         String lastText = words(now);
-        remember(here, 0, lastText);
+        remember(visitHere, 0, lastText);
+        noteFound(lastText, 0, checks);
         int swipes = 0;
         int unchanged = 0;
         int recoveries = 0;
@@ -1464,7 +1582,8 @@ public final class ScriptedStrategy implements Strategy {
                 }
                 unchanged = 0;
                 lastText = text;
-                remember(here, swipes + 1, text);
+                remember(visitHere, swipes + 1, text);
+                noteFound(text, swipes + 1, checks);
                 lastProgressAt = System.currentTimeMillis();
                 swipes++;
                 seen.append(' ').append(text);
@@ -1486,7 +1605,8 @@ public final class ScriptedStrategy implements Strategy {
             }
             Snapshot top = ui.read();
             if (top != null && identity(top).equals(here)) {
-                remember(here, 0, words(top));
+                remember(visitHere, 0, words(top));
+                noteFound(words(top), 0, checks);
                 seen.append(' ').append(words(top));
                 String p = pictureWords(top);
                 if (p.length() > 0) seen.append(' ').append(p);
@@ -1638,6 +1758,14 @@ public final class ScriptedStrategy implements Strategy {
 
     /** How many swipe pictures one screen may keep: enough to audit a pass, never enough to weigh a report down. */
     private static final int SWIPE_PICTURES = 6;
+
+    /** How many swipes down a step's own search will go, when the screen scrolls. */
+    private static final int LOOK_DOWN = 8;
+    /** The last screen the look-down saw, and how many looks in a row have shown nothing new. */
+    private String lookLast = "";
+    private int lookSame = 0;
+    /** True when a step's own search already covered the screen, so the ordinary look is not repeated. */
+    private boolean searchedFully = false;
 
     /** The most swipes one reading takes, so a screen that keeps growing cannot eat the run's time. */
     private static final int SWIPE_CAP = 10;

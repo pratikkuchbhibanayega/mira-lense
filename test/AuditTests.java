@@ -447,6 +447,8 @@ public final class AuditTests {
         int window = 600;           // how much of the page is on screen
         java.util.List<com.mira.tester.audit.Seen> deepPicture = null;
         int deepFrom = 1200;        // where that picture starts being what the screen shows
+        /** True when every screen named "Home ..." reports the same title, as a screen returned to does. */
+        boolean oneHome = false;
 
         public boolean scroll() {
             boolean ok = super.scroll();
@@ -460,11 +462,19 @@ public final class AuditTests {
             return ok;
         }
 
+        String lastScreen = "";
+
         public Snapshot read() {
+            if (!current.equals(lastScreen)) {
+                lastScreen = current;
+                at = 0;                 // a screen that comes up starts at its top
+            }
             Snapshot s = super.read();
             List<El> front = new ArrayList<El>();
             for (El e : s.els) if (e.b > at && e.t < at + window) front.add(e);
-            Snapshot win = new Snapshot(s.pkg, s.title(), s.width, s.height, front);
+            String title = s.title();
+            if (oneHome && title != null && title.startsWith("Home")) title = "Home";
+            Snapshot win = new Snapshot(s.pkg, title, s.width, s.height, front);
             win.gen = s.gen;
             for (El e : front) e.gen = s.gen;
             return win;
@@ -670,6 +680,8 @@ public final class AuditTests {
         ensureStepTests();
         readingSurvivesNavigationTests();
         tapWhereReadTests();
+        reorderedPacksTests();
+        commaNameTests();
         stopDuringSweepTests();
         wholeScreenLoopTests();
         changedNothingTests();
@@ -3098,6 +3110,65 @@ public final class AuditTests {
                 Log.text().contains("step 1") && !Log.text().contains("step 2"), Log.text());
     }
 
+    /**
+     * His words at 17:54: "the position of toolpacks change according to user click on toolpacks".
+     *
+     * So a place is only good for the visit it was read in, and a place that no longer holds the line is not a
+     * reason to fail: the screen is looked over, down and then from the top.
+     */
+    static void reorderedPacksTests() throws Exception {
+        // the same screen, twice, with the packs in a different order the second time
+        Log.clear();
+        PagedApp app = new PagedApp();
+        app.oneHome = true;
+        app.screen("Home", text(1, "Your feed", 120), el(2, "Card A", true, false, "", 600),
+                el(3, "Card B", true, false, "", 1000), el(4, "Staying in the Present", true, false, "", 1400));
+        app.screen("Home again", text(1, "Your feed", 120), el(2, "Staying in the Present", true, false, "", 600),
+                el(3, "Card A", true, false, "", 1000), el(4, "Card B", true, false, "", 1400));
+        app.screen("Present", text(1, "Staying in the Present", 120), el(2, "Back to library", true, false, "", 300));
+        app.go("Home", "Staying in the Present", "Present");
+        app.go("Home again", "Staying in the Present", "Present");
+        app.go("Present", "Back to library", "Home again");
+        ScriptedStrategy s = new ScriptedStrategy(null, Script.parse("expect staying in the present; "
+                + "tap staying in the present; tap back to library; expect staying in the present; "
+                + "tap staying in the present"), "Example");
+        Tester t = tester(app, s);
+        t.run();
+        ok("packs: a case that returns to the screen runs to the end", s.failures.isEmpty(),
+                "failures=" + s.failures.size() + " log=" + Log.text());
+        ok("packs: the check says where on the screen it was found",
+                Log.text().contains("3 swipes down the screen")
+                        && Log.text().contains("1 swipe down the screen"), Log.text());
+        ok("packs: the tap after the return uses the new visit's own place, not the old one",
+                Log.text().contains("the reading saw it 1 swipe down"), Log.text());
+        ok("packs: both taps landed on the row in its own order",
+                app.tapIndexes.size() >= 3 && app.tapIndexes.get(app.tapIndexes.size() - 1) == 2,
+                "taps=" + app.tapIndexes + " screens=" + app.tapScreens);
+
+        // the order changes between the reading and the tap, without leaving the screen
+        Log.clear();
+        PagedApp swap = new PagedApp();
+        swap.screen("Home", text(1, "Your feed", 120), el(2, "Staying in the Present", true, false, "", 600),
+                el(3, "Card A", true, false, "", 1000), el(9, "More", true, false, "", 300));
+        swap.screen("Present", text(1, "Staying in the Present", 120));
+        // after the tap, the pack has moved further down the list than the reading's place and one past it
+        swap.swaps("Home", "More", text(1, "Your feed", 120), el(3, "Card A", true, false, "", 600),
+                el(4, "Card B", true, false, "", 1000), el(5, "Card C", true, false, "", 1400),
+                el(2, "Staying in the Present", true, false, "", 1800));
+        swap.go("Home", "Staying in the Present", "Present");
+        ScriptedStrategy s2 = new ScriptedStrategy(null,
+                Script.parse("expect staying in the present; tap more; tap staying in the present"), "Example");
+        Tester t2 = tester(swap, s2);
+        t2.run();
+        ok("packs: a place that no longer holds the row does not fail the step", s2.failures.isEmpty(),
+                "failures=" + s2.failures.size() + " log=" + Log.text());
+        ok("packs: the log says the screen was looked over",
+                Log.text().contains("the reading's place no longer holds"), Log.text());
+        ok("packs: the row is found in its new place and tapped",
+                swap.tapIndexes.contains(2) || swap.tapPoints.size() > 0,
+                "taps=" + swap.tapIndexes + " points=" + swap.tapPoints);
+    }
+
     /** His rule from 3:32 PM: Stop has to stop, inside a second, and the log must survive it. */
     static void stopDuringSweepTests() throws Exception {
         Log.clear();
@@ -3468,10 +3539,42 @@ public final class AuditTests {
     }
 
     static void scriptParseTests() {
-        Script s = Script.parse("open the app, search for a red shirt, add the first one to the cart");
-        ok("script: commas become steps", s.size() == 3, s.steps.toString());
+        Script s = Script.parse("open the app; search for a red shirt; add the first one to the cart");
+        ok("script: a semicolon separates steps", s.size() == 3, s.steps.toString());
         ok("script: the first step is kept in his words", "open the app".equals(s.step(0)), s.step(0));
+        ok("script: a comma is part of a name, not a separator",
+                Script.parse("tap Think, Act, Feel Better").size() == 1,
+                Script.parse("tap Think, Act, Feel Better").steps.toString());
         ok("script: an empty script has no steps", Script.parse("   ").empty(), null);
+    }
+
+    /**
+     * His run at 18:00: a sheet row "tap Think, Act, Feel Better" was split on its commas into three steps, the
+     * tap went to "Act", and "Feel Better" tapped the page's own title three times and failed the case.
+     */
+    static void commaNameTests() throws Exception {
+        String csv = "Case ID,Step,Expected\n"
+                + "LIB-00,\"tap Think, Act, Feel Better\",\"Think, Act, Feel Better\"\n";
+        Script flow = com.mira.tester.audit.Cases.flow(csv);
+        ok("comma: a sheet row is one step, commas and all", flow.size() == 2, flow.steps.toString());
+        com.mira.tester.audit.Steps count = com.mira.tester.audit.Steps.of(flow);
+        ok("comma: the count is the sheet's, one step and one check",
+                count.actions == 1 && count.checks == 1, count.words());
+
+        Log.clear();
+        FakeApp app = new FakeApp().screen("Home", text(1, "Library", 120),
+                el(2, "Think, Act, Feel Better", true, false, "", 400));
+        app.screen("Pack", text(1, "Think, Act, Feel Better", 120), text(2, "A practice", 300));
+        app.go("Home", "Think, Act, Feel Better", "Pack");
+        ScriptedStrategy s = new ScriptedStrategy(null, flow, "Example");
+        Tester t = tester(app, s);
+        t.run();
+        ok("comma: the whole name is tapped once", app.taps == 1 && app.tapIndexes.get(0) == 2,
+                "taps=" + app.taps + " indexes=" + app.tapIndexes + " log=" + Log.text());
+        ok("comma: the case passes and the run got past both lines",
+                s.failures.isEmpty() && s.stepIndex() >= flow.size(),
+                "failures=" + s.failures.size() + " at=" + s.stepIndex() + " of " + flow.size()
+                        + " log=" + Log.text());
     }
 
     /** The map: coverage, walking back, and an end that comes from the map. */

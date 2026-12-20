@@ -114,6 +114,18 @@ public final class Store {
         return b.toString();
     }
 
+    /**
+     * The steps a run follows, read the way they were written.
+     *
+     * A sheet cell is one step and its commas are part of the words: "tap Think, Act, Feel Better" is one row
+     * and one tap. The typed box is one step per line, or a semicolon between steps.
+     */
+    public static com.mira.tester.audit.Script scriptForRun(Context c) {
+        String typed = script(c);
+        if (typed != null && typed.trim().length() > 0) return com.mira.tester.audit.Script.parse(typed);
+        return com.mira.tester.audit.Cases.flow(casesCsv(c));
+    }
+
     /** True when those steps come from the imported sheet rather than the typed box. */
     public static boolean stepsFromSheet(Context c) {
         String typed = script(c);

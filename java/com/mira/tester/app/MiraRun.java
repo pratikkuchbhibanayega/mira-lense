@@ -381,7 +381,7 @@ public final class MiraRun {
         // A script with no steps is not a run. Before this, an empty script started anyway, read one screen and
         // ended with a sentence that sounded like a finding about the app.
         if ("script".equals(mode)) {
-            Script script = Script.parse(Store.scriptOrSheet(ctx));
+            Script script = Store.scriptForRun(ctx);
             if (script.empty()) {
                 fail("No steps loaded - write your steps on the Mira screen, or import a sheet and switch to "
                         + "Run cases. Nothing was started.", "No steps loaded");
@@ -411,7 +411,7 @@ public final class MiraRun {
             HttpLlm.resetBudget();
             Llm llm = new HttpLlm(Store.providerId(ctx), Store.base(ctx), Store.key(ctx), Store.model(ctx));
             Strategy strategy = "script".equals(mode)
-                    ? new ScriptedStrategy(llm, Script.parse(Store.scriptOrSheet(ctx)), appName)
+                    ? new ScriptedStrategy(llm, Store.scriptForRun(ctx), appName)
                     : new ModelStrategy(llm, appName);
             if (strategy instanceof ScriptedStrategy) {
                 // The picture reader is the fallback for screens the tree does not describe. It is only asked
@@ -451,7 +451,7 @@ public final class MiraRun {
             if ("script".equals(mode)) {
                 String steps = Store.scriptOrSheet(ctx);
                 Log.add("script: " + (Store.stepsFromSheet(ctx) ? "from the imported sheet, " : "")
-                        + com.mira.tester.audit.Steps.of(Script.parse(steps)).words() + ": "
+                        + com.mira.tester.audit.Steps.of(Store.scriptForRun(ctx)).words() + ": "
                         + (steps == null ? "" : steps.replace("\n", " \u2192 ")));
             }
         } else {
@@ -493,7 +493,7 @@ public final class MiraRun {
                     if ("script_failures".equals(run.endKind)) lead = "Finished";
                     status = why == null || why.length() == 0 ? lead + ". Tap Get report."
                             : lead + " \u00b7 " + why;
-                    Script script = "script".equals(mode) ? Script.parse(Store.scriptOrSheet(ctx)) : null;
+                    Script script = "script".equals(mode) ? Store.scriptForRun(ctx) : null;
                     String md = MapReport.build(run, appName, "script".equals(mode), script);
                     String name = Store.saveReport(ctx, md, cont ? reportName : null);
                     if (name != null) reportName = name;
