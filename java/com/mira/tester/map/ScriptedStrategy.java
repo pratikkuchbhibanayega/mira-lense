@@ -267,13 +267,14 @@ public final class ScriptedStrategy implements Strategy {
             // reading - one sweep for the screen, not one per check, because eighteen checks each paying their
             // own sweep is the same waste as eighteen holds.
             String whole = identity(now);
-            if (sweptScreen.equals(whole) && Step.passes(sweptText, s.text)) {
+            String reading = readings.get(whole);
+            if (reading != null && Step.passes(reading, s.text)) {
                 Log.add("expect: \"" + s.text + "\" is not in the part of the screen in front, but the whole "
                         + "screen shows it");
                 held = true;
-            } else if (!sweptScreen.equals(whole)) {
+            } else if (reading == null && !cannotSweep.contains(whole)) {
                 sweepWholeScreen(now);
-                if (sweptScreen.equals(whole)) {
+                if (readings.containsKey(whole) || cannotSweep.contains(whole)) {
                     // read it back at the top of the screen, and judge this check against everything it showed
                     continue;
                 }
@@ -282,7 +283,7 @@ public final class ScriptedStrategy implements Strategy {
                 // A check that does not hold is recorded and the run carries on: a missing line is one fact
                 // about the screen, and the steps after it are still worth testing. Only a failed action stops
                 // the case, because everything after it would run in a state nobody planned.
-                failCheck(now, sweptScreen.equals(whole)
+                failCheck(now, readings.containsKey(whole)
                         ? "nothing on the screen shows \"" + s.text + "\" (read top to bottom)"
                         : "the screen does not show \"" + s.text + "\"");
                 return null;
@@ -796,9 +797,9 @@ public final class ScriptedStrategy implements Strategy {
     }
 
     public void observed(AppMap map, AppMap.Edge edge) {
-        // Anything Mira did can reveal something new, so the whole-screen reading is taken again next time.
-        sweptScreen = "";
-        sweptText = "";
+        // Anything Mira did can reveal something new, so every reading is taken again next time.
+        readings.clear();
+        cannotSweep.clear();
         if (done || script == null || step >= script.size()) return;
         if (pending == null || !edge.action.key.equals(pending.key)) return;
         // Done means the screen changed, which covers a tap that landed and a field that took the text.
@@ -944,9 +945,15 @@ public final class ScriptedStrategy implements Strategy {
         fail(now, why, hold, true);
     }
 
-    /** The screen whose whole contents have been read, and what it showed when it was read. */
-    private String sweptScreen = "";
-    private String sweptText = "";
+    /**
+     * What each screen showed when it was read top to bottom, kept per screen.
+     *
+     * Per screen, not one slot: a reading taken on the feed stays the feed's, so a check that the feed answered
+     * cannot be reopened by a reading of some other screen the app later drifted to.
+     */
+    private final java.util.Map<String, String> readings = new java.util.HashMap<String, String>();
+    /** Screens where reading further would leave the screen: they are judged on what is in front, once. */
+    private final java.util.Set<String> cannotSweep = new java.util.HashSet<String>();
 
     /** The driver, so a check can read the whole screen instead of only the part in front. Set by the tester. */
     public com.mira.tester.audit.AppUi ui;
@@ -968,6 +975,7 @@ public final class ScriptedStrategy implements Strategy {
     private void sweepWholeScreen(Snapshot now) {
         if (ui == null || now == null) return;
         String here = identity(now);
+        if (cannotSweep.contains(here)) return;
         StringBuilder seen = new StringBuilder(words(now));
         String picture = pictureWords(now);
         if (picture.length() > 0) seen.append(' ').append(picture);
@@ -979,9 +987,14 @@ public final class ScriptedStrategy implements Strategy {
                 Snapshot s = ui.read();
                 if (s == null) break;
                 if (!identity(s).equals(here)) {
-                    Log.add("expect: the swipe moved the app to another screen (\"" + s.title() + "\"), so Mira "
-                            + "goes back and judges this check on the screen it was on");
-                    ui.toTop();
+                    // The swipe moved the app instead of the page. Put it back, and never judge a check from
+                    // another screen's words.
+                    boolean restored = restoreTo(here);
+                    cannotSweep.add(here);
+                    Log.add("expect: the swipe moved the app to another screen (\"" + s.title() + "\") instead of "
+                            + "scrolling, so Mira " + (restored ? "went back to \"" + now.title() + "\" and "
+                            : "could not get back to \"" + now.title() + "\" and ")
+                            + "will judge the checks on this screen on what is in front of it");
                     return;
                 }
                 String text = words(s);
@@ -996,15 +1009,34 @@ public final class ScriptedStrategy implements Strategy {
             Snapshot top = ui.read();
             if (top != null && identity(top).equals(here)) {
                 seen.append(' ').append(words(top));
-                sweptScreen = here;
-                sweptText = seen.toString();
+                readings.put(here, seen.toString());
                 Log.add("expect: read the whole screen (" + scrolls + (scrolls == 1 ? " scroll" : " scrolls")
-                        + "), " + sweptText.length() + " characters, so every check on it is judged on all of it");
+                        + "), " + seen.length() + " characters, so every check on it is judged on all of it");
+            } else if (top != null) {
+                restoreTo(here);
+                cannotSweep.add(here);
+                Log.add("expect: the app moved to \"" + top.title() + "\" while Mira read the screen, so the "
+                        + "reading was dropped and the checks are judged on what is in front");
             }
         } catch (Exception e) {
             Log.add("expect: the whole screen could not be read (" + (e.getMessage() == null ? e.toString()
                     : e.getMessage()) + "), so the check is judged on what is in front");
         }
+    }
+
+    /** Back to the screen the script was standing on: one step back, then checked. */
+    private boolean restoreTo(String wanted) {
+        try {
+            for (int i = 0; i < 2; i++) {
+                Snapshot s = ui.read();
+                if (s != null && identity(s).equals(wanted)) return true;
+                ui.back();
+                Snapshot after = ui.read();
+                if (after != null && identity(after).equals(wanted)) return true;
+            }
+        } catch (Exception ignored) {
+        }
+        return false;
     }
 
     /** The screen a failure hold has already been paid on, so a run of checks does not pay it per check. */

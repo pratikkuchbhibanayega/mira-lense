@@ -301,6 +301,32 @@ public class MiraService extends AccessibilityService {
     }
 
     /** Scrolls the chat list forward (towards the newest messages), which is also where the box sits. */
+    /**
+     * A swipe up inside the content area of the screen: the reading gesture a person uses to see more of a page.
+     *
+     * It deliberately starts and ends well clear of the bottom of the display. His feed's bottom bar sits there,
+     * and a swipe that starts on it taps a tab instead of scrolling: that is how three runs in a row ended on a
+     * tab nobody asked for. The band used here is between 35% and 70% of the height, which is content on any
+     * phone layout.
+     */
+    public boolean swipeUp() {
+        try {
+            int h = screenHeight();
+            int w = getResources().getDisplayMetrics().widthPixels;
+            if (h <= 0 || w <= 0) return false;
+            float x = w / 2f;
+            android.graphics.Path path = new android.graphics.Path();
+            path.moveTo(x, h * 0.70f);
+            path.lineTo(x, h * 0.35f);
+            android.accessibilityservice.GestureDescription.Builder b =
+                    new android.accessibilityservice.GestureDescription.Builder();
+            b.addStroke(new android.accessibilityservice.GestureDescription.StrokeDescription(path, 0, 260));
+            return dispatchGesture(b.build(), null, null);
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
     public boolean scrollForward() {
         try {
             List<AccessibilityWindowInfo> wins = getWindows();

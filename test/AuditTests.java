@@ -334,6 +334,7 @@ public final class AuditTests {
         public boolean scroll() {
             scrolls++;
             if (scrollGoesTo.length() > 0 && screens.containsKey(scrollGoesTo)) {
+                history.push(current);          // a tab tap is a navigation, so back can come back
                 current = scrollGoesTo;
                 return true;
             }
@@ -561,6 +562,7 @@ public final class AuditTests {
         expectedFormsTests();
         scriptedQuietTests();
         wholeScreenCheckTests();
+        swipeNavigationTests();
         drawWaitTests();
         pictureAndSafetyTests();
         wordsThenButtonsTests();
@@ -2582,6 +2584,43 @@ public final class AuditTests {
         ok("whole screen: a tap is followed by a fresh reading of the new screen",
                 s3.failedStep.length() == 0 && "Second".equals(app3.current),
                 "failed=" + s3.failedStep + " on=" + app3.current);
+    }
+
+    /** A swipe that lands on the bottom bar: it must never be able to move the app, and must not poison a check. */
+    static void swipeNavigationTests() throws Exception {
+        Log.clear();
+        FakeApp app = new FakeApp()
+                .screen("Home", text(1, "Your feed", 120), text(2, "In partnership with", 300))
+                .screen("Support", text(1, "Support", 120));
+        // every scroll on this app lands on the tab bar and moves to another tab, as his feed's did
+        app.scrollGoesTo = "Support";
+        ScriptedStrategy s = new ScriptedStrategy(null,
+                Script.parse("expect your feed; expect in partnership with; expect something absent entirely"),
+                "Example");
+        Tester t = tester(app, s);
+        t.run();
+        ok("swipe: a swipe that navigates does not leave the app on another tab", "Home".equals(app.current),
+                "on=" + app.current + " log=" + Log.text());
+        ok("swipe: it is put back, and the log says so",
+                Log.text().contains("moved the app to another screen") && Log.text().contains("went back"),
+                Log.text());
+        ok("swipe: a check the screen answered is not failed by another screen's reading",
+                s.failures.size() == 1 && s.failures.get(0).step.contains("something absent"),
+                s.failures.size() + " failures: " + (s.failures.isEmpty() ? "" : s.failures.get(0).step));
+        ok("swipe: the run does not read the screen again for every check", app.scrolls <= 2,
+                "scrolls=" + app.scrolls);
+
+        // and a screen that reads fine still passes every check on it
+        Log.clear();
+        FakeApp app2 = new FakeApp()
+                .screen("Home", text(1, "Your feed", 120))
+                .below("Home", text(2, "Wrap up your day", 400), text(3, "Managing Worries", 500));
+        ScriptedStrategy s2 = new ScriptedStrategy(null,
+                Script.parse("expect your feed; expect wrap up your day; expect managing worries"), "Example");
+        Tester t2 = tester(app2, s2);
+        t2.run();
+        ok("swipe: one reading still answers every check on a screen that scrolls", s2.failures.isEmpty()
+                && app2.scrolls <= 3, "failures=" + s2.failures.size() + " scrolls=" + app2.scrolls);
     }
 
     /** A busy provider must not spend the run asleep: one or two tries, then the local path. */

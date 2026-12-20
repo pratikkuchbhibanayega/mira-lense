@@ -237,7 +237,17 @@ public final class AndroidAppUi implements AppUi {
         }
     }
 
+    /**
+     * One screenful more, read the way a person reads it: a swipe inside the content area, clear of the bottom
+     * bar. The old route asked the first scrollable node it found to scroll forward, and on his feed that was a
+     * pager or a tab strip: the app moved to another tab instead of the page moving. The swipe is tried first,
+     * and the node route stays as a fallback for a screen where a gesture is not delivered.
+     */
     public boolean scroll() {
+        try {
+            if (svc().swipeUp()) return true;
+        } catch (Exception ignored) {
+        }
         try {
             return svc().scrollForward();
         } catch (Exception e) {
