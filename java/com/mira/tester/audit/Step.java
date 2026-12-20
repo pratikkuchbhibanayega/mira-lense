@@ -101,16 +101,28 @@ public final class Step {
     public static boolean matches(String label, String wanted) {
         String l = label == null ? "" : label.trim();
         if (l.length() < 2) return false;
-        if (l.equalsIgnoreCase(wanted.trim())) return true;
+        String want = withoutVerb(wanted).trim();
+        if (l.equalsIgnoreCase(want)) return true;
         List<String> lw = words(l);
-        List<String> ww = words(wanted);
+        List<String> ww = words(want);
         if (lw.isEmpty() || ww.isEmpty()) return false;
-        boolean allWanted = true;
-        for (String w : ww) if (!lw.contains(w)) allWanted = false;
-        if (allWanted) return true;
-        boolean allLabel = true;
-        for (String w : lw) if (!ww.contains(w)) allLabel = false;
-        return allLabel;
+        // One way only: every word of the target has to be in the control's label, in order, and a label with
+        // fewer words than the target can never match. His run at 18:13 tapped a control called "sleep" for the
+        // step "tap Sleep Sounds" because the old matcher also accepted the other direction.
+        if (lw.size() < ww.size()) return false;
+        int at = 0;
+        for (String w : ww) {
+            int found = -1;
+            for (int i = at; i < lw.size(); i++) {
+                if (lw.get(i).equals(w)) {
+                    found = i;
+                    break;
+                }
+            }
+            if (found < 0) return false;
+            at = found + 1;
+        }
+        return true;
     }
 
     /**

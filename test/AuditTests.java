@@ -682,6 +682,7 @@ public final class AuditTests {
         tapWhereReadTests();
         reorderedPacksTests();
         commaNameTests();
+        oneWayMatchTests();
         stopDuringSweepTests();
         wholeScreenLoopTests();
         changedNothingTests();
@@ -3169,6 +3170,66 @@ public final class AuditTests {
                 "taps=" + swap.tapIndexes + " points=" + swap.tapPoints);
     }
 
+    /**
+     * His run at 18:13: the step "tap Sleep Sounds" tapped a control called "sleep", and every check after it
+     * failed on the wrong screen. Containment runs one way only now.
+     */
+    static void oneWayMatchTests() throws Exception {
+        ok("match: a longer target never matches a shorter label",
+                !Step.matches("sleep", "tap Sleep Sounds"), "sleep / Sleep Sounds");
+        ok("match: the words have to be there in order",
+                !Step.matches("Sounds Sleep", "tap Sleep Sounds"), "order");
+
+        Log.clear();
+        FakeApp app = new FakeApp().screen("Home", text(1, "Library", 120),
+                el(2, "sleep", true, false, "", 400), el(3, "Sleep Sounds", true, false, "", 500));
+        app.screen("Sleep", text(1, "sleep", 120));
+        app.screen("Sounds", text(1, "Sleep Sounds", 120));
+        app.go("Home", "sleep", "Sleep");
+        app.go("Home", "Sleep Sounds", "Sounds");
+        ScriptedStrategy s = new ScriptedStrategy(null, Script.parse("tap Sleep Sounds"), "Example");
+        Tester t = tester(app, s);
+        t.run();
+        ok("match: the whole name is tapped, not the shorter word", app.tapIndexes.size() == 1
+                && app.tapIndexes.get(0) == 3, "taps=" + app.tapIndexes + " log=" + Log.text());
+
+        Log.clear();
+        FakeApp app2 = new FakeApp().screen("Home", text(1, "Library", 120),
+                el(2, "sleep", true, false, "", 400), el(3, "Sleep Sounds", true, false, "", 500));
+        app2.screen("Sleep", text(1, "sleep", 120));
+        app2.screen("Sounds", text(1, "Sleep Sounds", 120));
+        app2.go("Home", "sleep", "Sleep");
+        app2.go("Home", "Sleep Sounds", "Sounds");
+        ScriptedStrategy s2 = new ScriptedStrategy(null, Script.parse("tap sleep"), "Example");
+        Tester t2 = tester(app2, s2);
+        t2.run();
+        ok("match: the exact name is preferred over a longer one that contains it",
+                app2.tapIndexes.size() == 1 && app2.tapIndexes.get(0) == 2,
+                "taps=" + app2.tapIndexes + " log=" + Log.text());
+
+        // "tap back" on the first screen of the run: nothing to go back to, and no blind tap
+        Log.clear();
+        FakeApp root = new FakeApp().screen("Home", text(1, "Your feed", 120));
+        ScriptedStrategy s3 = new ScriptedStrategy(null, Script.parse("tap back; expect your feed"), "Example");
+        Tester t3 = tester(root, s3);
+        t3.run();
+        ok("back: a back step is the back action, and a root screen has nothing to go back to",
+                root.taps == 0 && root.backs == 0 && s3.failures.isEmpty()
+                        && Log.text().contains("nothing to go back to"),
+                "taps=" + root.taps + " backs=" + root.backs + " log=" + Log.text());
+
+        // a target that matches nothing fails with a reason and never taps an empty target
+        Log.clear();
+        FakeApp none = new FakeApp().screen("Home", text(1, "Your feed", 120),
+                el(2, "", true, false, "", 400));
+        ScriptedStrategy s4 = new ScriptedStrategy(null, Script.parse("tap zzz nothing here"), "Example");
+        Tester t4 = tester(none, s4);
+        t4.run();
+        ok("tap: a target that matches nothing fails and never taps", none.taps == 0 && s4.failedCount() == 1
+                        && s4.failures.get(0).reason.contains("zzz"),
+                "taps=" + none.taps + " failures=" + s4.failedCount() + " log=" + Log.text());
+    }
+
     /** His rule from 3:32 PM: Stop has to stop, inside a second, and the log must survive it. */
     static void stopDuringSweepTests() throws Exception {
         Log.clear();
@@ -4303,8 +4364,10 @@ public final class AuditTests {
                 com.mira.tester.audit.Step.of("open search").kind == com.mira.tester.audit.Step.Kind.TAP, null);
         ok("step: matching is by the control's own words, and nothing fuzzier",
                 com.mira.tester.audit.Step.matches("Search products", "open search")
-                        && com.mira.tester.audit.Step.matches("Continue", "tap continue to the next page")
                         && !com.mira.tester.audit.Step.matches("Delete account", "open search"), null);
+        // The other direction is gone: his run at 18:13 tapped "sleep" for the step "tap Sleep Sounds".
+        ok("step: a label shorter than the target is a miss, not a match",
+                !com.mira.tester.audit.Step.matches("Continue", "tap continue to the next page"), null);
 
         // The typed text is the text he wrote, and it lands in the field he named.
         FakeApp typeApp = new FakeApp()

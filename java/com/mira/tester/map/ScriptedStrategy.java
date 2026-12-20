@@ -465,7 +465,36 @@ public final class ScriptedStrategy implements Strategy {
             return null;
         }
         Step s = Step.of(currentStep());
+        // "tap back" is the back action itself, not a search for a control whose words are "back": his Library
+        // screen has no such control, so the search ended in a tap with an empty target, three times.
+        if (s.kind == Step.Kind.TAP && isBackStep(s.text)) {
+            if (map != null && map.nodes().size() <= 1) {
+                Log.add("script: step " + Steps.actionAt(script, step) + " (\"" + s.raw + "\"): this is the "
+                        + "first screen of the run, so there is nothing to go back to and the step has nothing "
+                        + "to do");
+                markLine(step);
+                stepsDone++;
+                step++;
+                attempts = 0;
+                scrolls = 0;
+                sweep = 0;
+                return null;
+            }
+            Log.add("script: step " + Steps.actionAt(script, step) + " (\"" + s.raw + "\") is the back "
+                    + "action, so Mira presses back instead of looking for a control named \"back\"");
+            AppMap.Action back = new AppMap.Action("back", -1, "back", "going back a screen");
+            pending = back;
+            return back;
+        }
         AppMap.Action direct = s.kind == Step.Kind.TYPE ? matchField(here, now, s) : matchTap(here, now, s);
+        // A tap that names nothing is never made: if the step asked for a control and what came back has no
+        // words of its own, the step is a miss, not a blind tap on whatever was nearest.
+        if (direct != null && "tap".equals(direct.kind) && direct.label.length() == 0
+                && Step.shape(s.raw) == Step.Shape.NONE && !byPlace(s.raw)) {
+            Log.add("script: step " + Steps.actionAt(script, step) + " (\"" + s.raw + "\") resolved to a "
+                    + "control with no name of its own, so Mira does not tap it");
+            direct = null;
+        }
         if (direct == null && countedAlready) {
             // The step was counted done because its control is already chosen. That is a success, not a miss:
             // it must go straight back to the loop, not fall through to "nothing on this screen matches".
@@ -719,12 +748,19 @@ public final class ScriptedStrategy implements Strategy {
         // same text. Take the one a person could actually press, and the largest of those - a label is a
         // description of a control, not the control.
         El best = null;
+        El exact = null;
         int matches = 0;
         for (El e : now.els) {
             if (!e.visible || !e.enabled) continue;
             if (!Step.matches(e.label(), s.text)) continue;
             matches++;
             if (!e.clickable) continue;
+            // A control named exactly what the step asked for beats one whose name merely contains those words:
+            // his Library has both "sleep" and "Sleep Sounds", and "tap sleep" means the first.
+            if (flat(e.label()).equals(flat(Step.withoutVerb(s.text)))
+                    && (exact == null || area(e) > area(exact))) {
+                exact = e;
+            }
             Visual.Problem p = Visual.check(e, now);
             if (p == Visual.Problem.NONE) {
                 if (best == null || area(e) > area(best)) best = e;
@@ -732,6 +768,7 @@ public final class ScriptedStrategy implements Strategy {
             }
             if (visualProblem.length() == 0) visualProblem = Visual.words(p, e.label());
         }
+        if (exact != null) best = exact;
         if (best != null) {
             if (matches > 1) {
                 Log.add("script: \"" + s.raw + "\" matches " + matches + " things on this screen; Mira takes "
@@ -1647,6 +1684,20 @@ public final class ScriptedStrategy implements Strategy {
         readings.put(here, seen.toString());
         Log.add("expect: " + why + ", but the reading had already found " + held + " of " + checks.size()
                 + " checks on this screen, so what it found stands");
+    }
+
+    /** True when the step asks for the back action itself. */
+    private static boolean isBackStep(String text) {
+        String t = flat(Step.withoutVerb(text));
+        return t.equals("back") || t.equals("goback") || t.equals("pressback") || t.equals("navigateback")
+                || t.equals("systemback");
+    }
+
+    /** True when the step says where the control is, rather than what it says: an anchor, not a name. */
+    private static boolean byPlace(String text) {
+        String t = text == null ? "" : text.toLowerCase(java.util.Locale.US);
+        return t.contains("next to") || t.contains("beside") || t.contains("under ") || t.contains("above ")
+                || t.contains("left of") || t.contains("right of");
     }
 
     /** The checks in a row from here: the ones this screen has to answer. */
