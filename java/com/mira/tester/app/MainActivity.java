@@ -543,18 +543,20 @@ public class MainActivity extends Activity {
             return;
         }
         casesError = "";
-        int steps = 0;
+        int steps = 0, manual = 0;
         StringBuilder ids = new StringBuilder();
         for (com.mira.tester.audit.Cases.Case c : cases) {
             steps += c.rows.size();
+            manual += c.manualRows().size();
             if (ids.length() < 60) ids.append(ids.length() == 0 ? "" : ", ").append(c.id);
         }
         Store.saveCasesCsv(this, csv);
         Store.saveCasesSource(this, source == null ? "" : source);
         if (casesInfo != null) {
             casesInfo.setText("Imported " + cases.size() + (cases.size() == 1 ? " case" : " cases") + " · "
-                    + steps + (steps == 1 ? " step" : " steps") + " · " + ids
-                    + (cases.size() > 4 ? " ..." : ""));
+                    + steps + (steps == 1 ? " step" : " steps")
+                    + (manual == 0 ? "" : " · " + manual + " manual")
+                    + " · " + ids + (cases.size() > 4 ? " ..." : ""));
         }
         Toast.makeText(this, "Imported " + cases.size() + " cases", Toast.LENGTH_SHORT).show();
         refreshSteps();
@@ -712,7 +714,10 @@ public class MainActivity extends Activity {
         scriptBox.addView(UiKit.divider(this));
         scriptBox.addView(UiKit.label(this, "Or import a test-case sheet"));
         scriptBox.addView(UiKit.text(this, "Columns: Case ID, Step, Expected, and optionally Precondition. "
-                + "One row per step; rows with the same Case ID are one case.", 11.5f, UiKit.TEXT3, false));
+                + "One row per step; rows with the same Case ID are one case. Optional columns: Type "
+                + "(Manual for a row a person does), Setup (steps run before the case), Depends on (a case that "
+                + "must pass first, run in the same session), Session (Same to carry on from the case before).",
+                11.5f, UiKit.TEXT3, false));
         LinearLayout importRow = UiKit.row(this);
         Button pickCsv = UiKit.small(this, "Choose CSV", UiKit.OUTLINE);
         pickCsv.setOnClickListener(new View.OnClickListener() {

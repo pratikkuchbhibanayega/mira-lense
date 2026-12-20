@@ -357,6 +357,12 @@ public final class Tester {
             node.shot = previousShot;
             return;
         }
+        if (node.gated != null && node.gated.length() > 0) {
+            // A wall: a login, a code, a payment. Its picture is a copy of something private, so there is none.
+            lastScreenSafe = false;
+            Log.add("read: \"" + node.name() + "\" is a wall, so no picture and no look");
+            return;
+        }
         lastScreenSafe = now.pkg != null && now.pkg.equals(targetPkg);
         if (!lastScreenSafe) {
             Log.add("read: \"" + node.name() + "\" is not \"" + shortName() + "\", so no picture and no look");
@@ -533,7 +539,7 @@ public final class Tester {
      * A device log is the only evidence of what ran, and a log that looks like an older build cannot be told
      * from an older build. This line makes the next log say which code is live, instead of leaving it a guess.
      */
-    public static final String BUILD_MARKER = "gate=value-only place=anchor expect=picture+ocr edge=clamped look=quiet age=consume-past-checks wait=still model=budget report=pictures sheet=clear";
+    public static final String BUILD_MARKER = "gate=value-only place=anchor expect=picture+ocr edge=clamped look=quiet age=consume-past-checks wait=still model=budget report=pictures sheet=clear cases=complex";
 
     public void run(boolean fresh) {
         startedAt = System.currentTimeMillis();

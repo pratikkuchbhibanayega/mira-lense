@@ -22,37 +22,151 @@ public final class Cases {
         public final String step;
         public final String expected;
         public final String precondition;
+        /** What kind of row this is: "" for an ordinary step, "manual" or "skip" for one a machine does not do. */
+        public final String type;
+        /** Steps to put the app in the state this row needs, in the same language as the Step column. */
+        public final String setup;
 
         Row(String step, String expected, String precondition) {
+            this(step, expected, precondition, "", "");
+        }
+
+        Row(String step, String expected, String precondition, String type, String setup) {
             this.step = step == null ? "" : step.trim();
             this.expected = expected == null ? "" : expected.trim();
             this.precondition = precondition == null ? "" : precondition.trim();
+            this.type = type == null ? "" : type.trim();
+            this.setup = setup == null ? "" : setup.trim();
+        }
+
+        /** True for a row a person carries out: an OTP, a payment, anything a machine must not do. */
+        public boolean manual() {
+            String t = type.toLowerCase(Locale.US);
+            return t.contains("manual") || t.equals("skip") || t.contains("by hand");
+        }
+
+        public boolean skip() {
+            return type.toLowerCase(Locale.US).contains("skip");
+        }
+    }
+
+    /** One row's place in the script: which line is its step, which is its check, -1 when it has none. */
+    public static final class RowPlan {
+        public final Row row;
+        public final int stepLine;
+        public final int expectLine;
+
+        RowPlan(Row row, int stepLine, int expectLine) {
+            this.row = row;
+            this.stepLine = stepLine;
+            this.expectLine = expectLine;
         }
     }
 
     public static final class Case {
         public final String id;
         public final List<Row> rows = new ArrayList<Row>();
+        /** The case this one needs to have passed first, or "". */
+        public String depends = "";
+        /** True when this case carries on in the app state the case before it left, instead of a fresh start. */
+        public boolean sameSession;
 
         Case(String id) {
             this.id = id;
         }
 
-        /** The precondition written on the case, or empty. Recorded and shown; never enforced. */
+        /** The precondition written on the case, or empty. Prose unless it reads as something Mira can do. */
         public String precondition() {
             for (Row r : rows) if (r.precondition.length() > 0) return r.precondition;
             return "";
+        }
+
+        /** Preconditions written as a sentence for a person: recorded and shown, never enforced. */
+        public List<String> preconditionNotes() {
+            List<String> out = new ArrayList<String>();
+            for (Row r : rows) {
+                if (r.precondition.length() > 0 && !looksLikeAction(r.precondition) && !out.contains(r.precondition)) {
+                    out.add(r.precondition);
+                }
+            }
+            return out;
+        }
+
+        /**
+         * Steps that put the app in this case's state before its own steps run: the Setup column, plus any
+         * Precondition written as something Mira can do ("tap Log in", "expect the account menu").
+         *
+         * A precondition is only run when it reads as an action. A sentence like "the user is logged in" cannot
+         * be carried out, and treating it as a step would turn every case that carries one into "not run" - which
+         * is a worse answer than running the case and saying plainly that the precondition was stated, not checked.
+         */
+        public Script setupScript() {
+            List<String> lines = new ArrayList<String>();
+            for (Row r : rows) {
+                for (String line : r.setup.split("\n")) {
+                    if (line.trim().length() > 0) lines.add(line.trim());
+                }
+                if (r.precondition.length() > 0 && looksLikeAction(r.precondition)) lines.add(r.precondition);
+            }
+            return Script.lines(lines);
+        }
+
+        /** True when this case asks for any setup at all. */
+        public boolean hasSetup() {
+            for (Row r : rows) {
+                if (r.setup.length() > 0) return true;
+                if (r.precondition.length() > 0 && looksLikeAction(r.precondition)) return true;
+            }
+            return false;
+        }
+
+        /** Rows a machine does not carry out, in the order they appear. */
+        public List<Row> manualRows() {
+            List<Row> out = new ArrayList<Row>();
+            for (Row r : rows) if (r.manual()) out.add(r);
+            return out;
+        }
+
+        /**
+         * Each row and the script line it occupies. A manual row occupies none: it is never attempted, and it is
+         * reported as not run rather than as a failure of the app.
+         */
+        public List<RowPlan> plan() {
+            List<RowPlan> out = new ArrayList<RowPlan>();
+            int line = 0;
+            for (Row r : rows) {
+                if (r.manual()) {
+                    out.add(new RowPlan(r, -1, -1));
+                    continue;
+                }
+                int stepLine = r.step.length() > 0 ? line++ : -1;
+                int expectLine = r.expected.length() > 0 ? line++ : -1;
+                out.add(new RowPlan(r, stepLine, expectLine));
+            }
+            return out;
         }
 
         /** The case as the scripted engine reads it: each step, then the expectation the sheet asked for. */
         public Script script() {
             List<String> lines = new ArrayList<String>();
             for (Row r : rows) {
+                if (r.manual()) continue;              // a person's row is never attempted
                 if (r.step.length() > 0) lines.add(r.step);
                 if (r.expected.length() > 0) lines.add("expect " + r.expected);
             }
             return Script.lines(lines);
         }
+    }
+
+    /** Words that make a cell a thing Mira can do rather than a sentence about the world. */
+    private static boolean looksLikeAction(String text) {
+        String t = text == null ? "" : text.trim().toLowerCase(Locale.US);
+        if (t.length() == 0) return false;
+        for (String verb : new String[]{"tap ", "type ", "enter ", "expect ", "open ", "scroll ", "press ",
+                "choose ", "select ", "go ", "close ", "wait ", "swipe ", "check ", "verify "}) {
+            if (t.startsWith(verb)) return true;
+        }
+        return false;
     }
 
     private Cases() {
@@ -66,7 +180,8 @@ public final class Cases {
         List<List<String>> rows = Csv.rows(csv);
         List<Case> out = new ArrayList<Case>();
         if (rows.isEmpty()) return out;
-        int idCol = -1, stepCol = -1, expCol = -1, preCol = -1;
+        int idCol = -1, stepCol = -1, expCol = -1, preCol = -1, typeCol = -1, setupCol = -1, depCol = -1,
+                sessionCol = -1;
         int first = 0;
         List<String> head = rows.get(0);
         for (int i = 0; i < head.size(); i++) {
@@ -75,6 +190,10 @@ public final class Cases {
             else if (stepCol < 0 && (h.contains("step") || h.contains("action"))) stepCol = i;
             else if (expCol < 0 && (h.contains("expected") || h.contains("result"))) expCol = i;
             else if (preCol < 0 && h.contains("precondition")) preCol = i;
+            else if (typeCol < 0 && (h.equals("type") || h.contains("row type") || h.equals("kind"))) typeCol = i;
+            else if (setupCol < 0 && (h.contains("setup") || h.contains("before"))) setupCol = i;
+            else if (depCol < 0 && (h.contains("depend") || h.equals("after") || h.contains("needs case"))) depCol = i;
+            else if (sessionCol < 0 && h.contains("session")) sessionCol = i;
         }
         boolean hasHeader = stepCol >= 0 || idCol >= 0 || expCol >= 0;
         if (hasHeader) {
@@ -95,7 +214,10 @@ public final class Cases {
                 // no id on this row: it belongs to the case above it
                 if (out.isEmpty()) continue;
                 Case last = out.get(out.size() - 1);
-                last.rows.add(new Row(cell(row, stepCol), cell(row, expCol), cell(row, preCol)));
+                last.rows.add(new Row(cell(row, stepCol), cell(row, expCol), cell(row, preCol),
+                        cell(row, typeCol), cell(row, setupCol)));
+                if (last.depends.length() == 0) last.depends = cell(row, depCol);
+                if (!last.sameSession) last.sameSession = yes(cell(row, sessionCol));
                 continue;
             }
             Case c = byId.get(id);
@@ -104,7 +226,10 @@ public final class Cases {
                 byId.put(id, c);
                 out.add(c);
             }
-            c.rows.add(new Row(cell(row, stepCol), cell(row, expCol), cell(row, preCol)));
+            c.rows.add(new Row(cell(row, stepCol), cell(row, expCol), cell(row, preCol),
+                    cell(row, typeCol), cell(row, setupCol)));
+            if (c.depends.length() == 0) c.depends = cell(row, depCol);
+            if (!c.sameSession) c.sameSession = yes(cell(row, sessionCol));
         }
         // A case with no steps at all is not a case: drop it rather than run an empty one.
         List<Case> kept = new ArrayList<Case>();
@@ -125,6 +250,7 @@ public final class Cases {
         List<String> lines = new ArrayList<String>();
         for (Case k : parse(csv)) {
             for (Row r : k.rows) {
+                if (r.manual()) continue;          // a person's row is never part of a flow Mira follows
                 if (r.step.length() > 0) lines.add(r.step);
                 if (r.expected.length() > 0) lines.add("expect " + r.expected);
             }
@@ -185,6 +311,13 @@ public final class Cases {
         }
         return "https://docs.google.com/spreadsheets/d/" + id + "/export?format=csv"
                 + (gid.length() == 0 ? "" : "&gid=" + gid);
+    }
+
+    /** A session cell that means "carry on in the same app state". */
+    private static boolean yes(String s) {
+        String t = s == null ? "" : s.trim().toLowerCase(Locale.US);
+        return t.equals("yes") || t.equals("y") || t.equals("true") || t.equals("same") || t.equals("1")
+                || t.contains("same session") || t.contains("continue");
     }
 
     private static String cell(List<String> row, int col) {

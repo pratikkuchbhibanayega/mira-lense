@@ -550,6 +550,7 @@ public final class AuditTests {
         gateConsumesStepTests();
         modelBudgetTests();
         reportPicturesTests();
+        complexCasesTests();
         drawWaitTests();
         pictureAndSafetyTests();
         wordsThenButtonsTests();
@@ -752,8 +753,10 @@ public final class AuditTests {
         ok("cases report: the misworded expectation is named as the sheet's problem",
                 md.contains("This looks like the sheet, not the app"), md);
         ok("cases report: it says how the cases were run, and that a relaunch is not a cold start",
-                md.contains("brought back to that screen before every case")
-                        && md.contains("not a cold start"), md);
+                md.contains("started from the app's own root screen") && md.contains("not a cold start"), md);
+        ok("cases report: it says what a manual row and a dependent case are",
+                md.contains("marked manual is never attempted") && md.contains("runs only when that one passed"),
+                md);
     }
 
     /** Visual checking: what the bounds alone can decide before a tap is issued. */
@@ -2004,6 +2007,109 @@ public final class AuditTests {
         ok("pictures: a screen with no picture says so instead of leaving a gap",
                 report.contains("No picture kept for this screen")
                         || (flaggedShot != null && flaggedShot.length() > 0), null);
+    }
+
+    /**
+     * Complex cases: a row a person does, a case that needs another one first, and a precondition that is
+     * actually carried out. Each one has to be reported honestly rather than turned into a failure of the app.
+     */
+    static void complexCasesTests() throws Exception {
+        Tester.Listener quiet = new Tester.Listener() {
+            public void status(String text) {
+            }
+
+            public void log(String kind, String text) {
+            }
+        };
+        // ---- a manual row is never attempted, and never fails the case
+        String manual = "Case ID,Step,Expected,Type\n"
+                + "1,tap Start,Form,\n"
+                + "1,enter the OTP that arrives by SMS,OTP accepted,Manual\n"
+                + "1,tap Continue,Your account,\n";
+        java.util.List<com.mira.tester.audit.Cases.Case> mc = com.mira.tester.audit.Cases.parse(manual);
+        FakeApp app = new FakeApp()
+                .screen("Home", text(1, "Welcome", 100), el(2, "Start", true, false, "", 300))
+                .screen("Form", text(1, "Form", 100), el(2, "Continue", true, false, "", 300))
+                .screen("Account", text(1, "Your account", 100));
+        app.go("Home", "Start", "Form").go("Form", "Continue", "Account");
+        java.util.List<com.mira.tester.map.CaseRunner.Result> r1 =
+                com.mira.tester.map.CaseRunner.run(mc, app, app.pkg, "Example", quiet, 30000L, 30);
+        ok("complex: a manual row does not fail the case around it", r1.get(0).passed,
+                "passed=" + r1.get(0).passed + " failed=" + r1.get(0).failedStep);
+        String csv1 = com.mira.tester.map.CaseRunner.resultsCsv(r1, mc);
+        ok("complex: the manual row is reported not run, with the reason",
+                csv1.contains("enter the OTP") && csv1.contains("NOT RUN") && csv1.contains("A person does this one"),
+                csv1);
+        ok("complex: the manual row was never typed into the app", app.types == 0, "types=" + app.types);
+
+        // ---- a case that depends on one that failed is not run at all
+        String dep = "Case ID,Step,Expected,Depends on\n"
+                + "1,tap Nowhere at all,,\n"
+                + "2,tap Start,Form,1\n";
+        java.util.List<com.mira.tester.audit.Cases.Case> dc = com.mira.tester.audit.Cases.parse(dep);
+        FakeApp app2 = new FakeApp()
+                .screen("Home", text(1, "Welcome", 100), el(2, "Start", true, false, "", 300))
+                .screen("Form", text(1, "Form", 100));
+        app2.go("Home", "Start", "Form");
+        java.util.List<com.mira.tester.map.CaseRunner.Result> r2 =
+                com.mira.tester.map.CaseRunner.run(dc, app2, app2.pkg, "Example", quiet, 30000L, 30);
+        ok("complex: a case whose parent failed does not run", r2.get(1).notRun
+                && r2.get(1).notRunWhy.contains("depends on case 1"), r2.get(1).notRunWhy);
+        ok("complex: it is not counted as a failure of the app", !r2.get(1).passed && r2.get(1).notRun
+                && r2.get(1).failedStep.length() == 0, "failedStep=" + r2.get(1).failedStep);
+        String csv2 = com.mira.tester.map.CaseRunner.resultsCsv(r2, dc);
+        ok("complex: the csv says not run for every row of that case",
+                csv2.contains("depends on case 1, which failed"), csv2);
+        String rep2 = com.mira.tester.map.CaseRunner.report(r2, "Mira Lens", "Example", "");
+        ok("complex: the report counts it apart from the failures",
+                rep2.contains("0 of 2 cases passed") && rep2.contains("1 did not run"), rep2);
+
+        // ---- a case that depends on one that passed carries on in the same session, without a relaunch
+        String dep2 = "Case ID,Step,Expected,Depends on\n"
+                + "1,tap Start,Form,\n"
+                + "2,tap Continue,Your account,1\n";
+        java.util.List<com.mira.tester.audit.Cases.Case> dc2 = com.mira.tester.audit.Cases.parse(dep2);
+        FakeApp app3 = new FakeApp()
+                .screen("Home", text(1, "Welcome", 100), el(2, "Start", true, false, "", 300))
+                .screen("Form", text(1, "Form", 100), el(2, "Continue", true, false, "", 300))
+                .screen("Account", text(1, "Your account", 100));
+        app3.go("Home", "Start", "Form").go("Form", "Continue", "Account");
+        java.util.List<com.mira.tester.map.CaseRunner.Result> r3 =
+                com.mira.tester.map.CaseRunner.run(dc2, app3, app3.pkg, "Example", quiet, 30000L, 30);
+        ok("complex: a dependent case runs when its parent passed",
+                r3.get(0).passed && r3.get(1).passed,
+                "first=" + r3.get(0).passed + " second=" + r3.get(1).passed + " " + r3.get(1).failedStep);
+        ok("complex: it carries on where the parent left off instead of starting over",
+                r3.get(1).sameSession && app3.launches == 1, "launches=" + app3.launches);
+
+        // ---- a Setup column is carried out first; if it cannot be, the case is not run
+        String setup = "Case ID,Step,Expected,Setup\n"
+                + "1,tap Continue,Your account,\"tap Start\"\n"
+                + "2,tap Continue,Your account,\"tap Nowhere at all\"\n";
+        java.util.List<com.mira.tester.audit.Cases.Case> sc = com.mira.tester.audit.Cases.parse(setup);
+        FakeApp app4 = new FakeApp()
+                .screen("Home", text(1, "Welcome", 100), el(2, "Start", true, false, "", 300))
+                .screen("Form", text(1, "Form", 100), el(2, "Continue", true, false, "", 300))
+                .screen("Account", text(1, "Your account", 100));
+        app4.go("Home", "Start", "Form").go("Form", "Continue", "Account");
+        java.util.List<com.mira.tester.map.CaseRunner.Result> r4 =
+                com.mira.tester.map.CaseRunner.run(sc, app4, app4.pkg, "Example", quiet, 30000L, 30);
+        ok("complex: a case with setup runs once the setup is done", r4.get(0).passed, r4.get(0).failedStep);
+        ok("complex: a case whose setup fails is not run, and says why",
+                r4.get(1).notRun && r4.get(1).notRunWhy.startsWith("setup did not complete"),
+                r4.get(1).notRunWhy);
+
+        // ---- a precondition is enforced when it reads as an action, and noted when it is a sentence
+        java.util.List<com.mira.tester.audit.Cases.Case> prose = com.mira.tester.audit.Cases.parse(
+                "Case ID,Step,Expected,Precondition\n1,tap Start,Form,the user is signed in\n");
+        ok("complex: a precondition written as a sentence is not run as a step",
+                !prose.get(0).hasSetup() && prose.get(0).preconditionNotes().size() == 1,
+                prose.get(0).preconditionNotes().toString());
+        java.util.List<com.mira.tester.audit.Cases.Case> act = com.mira.tester.audit.Cases.parse(
+                "Case ID,Step,Expected,Precondition\n1,tap Continue,Your account,tap Start\n");
+        ok("complex: a precondition written as an action is carried out first",
+                act.get(0).hasSetup() && act.get(0).setupScript().size() == 1,
+                act.get(0).setupScript().size() + " setup lines");
     }
 
     /** His 1.1.42 run: the age container spans the row and does nothing; the words themselves take the tap. */

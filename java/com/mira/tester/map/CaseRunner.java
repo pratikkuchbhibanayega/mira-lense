@@ -30,6 +30,12 @@ public final class CaseRunner {
         public int stepsTotal;
         /** Relaunches the driver had to do for a reason other than starting the next case. */
         public int extraRelaunches;
+        /** True when the case never ran: a dependency failed, or its setup could not be completed. */
+        public boolean notRun;
+        /** Why it did not run, in the sheet's own words. */
+        public String notRunWhy = "";
+        /** True when the case carried on in the app state the case before it left, instead of a fresh start. */
+        public boolean sameSession;
         /** Which script lines were carried out, for the results CSV. */
         public java.util.List<Boolean> lineDone = new java.util.ArrayList<Boolean>();
         /** The pictures this case took, by file name. */
@@ -58,15 +64,61 @@ public final class CaseRunner {
                                    Tester.Shotter shotter) {
         List<Result> out = new ArrayList<Result>();
         if (cases == null) return out;
+        java.util.Map<String, Result> byId = new java.util.LinkedHashMap<String, Result>();
         for (int i = 0; i < cases.size(); i++) {
             Cases.Case c = cases.get(i);
             Result r = new Result(c);
             out.add(r);
+            byId.put(c.id, r);
             try {
                 Log.add("cases: case " + c.id + " (" + (i + 1) + " of " + cases.size() + "), "
                         + c.rows.size() + " steps");
-                ui.launchFresh(pkg);
-                sleep(1200);
+                // A case that depends on another one runs only if that one passed, and it carries on in the app
+                // state the other one left: relaunching would throw away exactly the state it depends on.
+                String dep = c.depends;
+                if (dep.length() > 0) {
+                    Result parent = byId.get(dep);
+                    if (parent == null) {
+                        notRun(r, "depends on case " + dep + ", which is not in this sheet");
+                        continue;
+                    }
+                    if (!parent.passed) {
+                        notRun(r, "depends on case " + dep + ", which " + (parent.notRun ? "did not run"
+                                : "failed"));
+                        continue;
+                    }
+                }
+                boolean fresh = dep.length() == 0 && !c.sameSession;
+                if (fresh) {
+                    ui.launchFresh(pkg);
+                    sleep(1200);
+                } else {
+                    r.sameSession = true;
+                    if (!pkg.equals(ui.pkg())) {
+                        // The app is not in front, so the state this case wanted is gone: start it and say so.
+                        ui.launchFresh(pkg);
+                        sleep(1200);
+                        r.sameSession = false;
+                        Log.add("cases: case " + c.id + " carries on from the case before, but " + appName
+                                + " was not in front, so it started fresh");
+                    } else {
+                        Log.add("cases: case " + c.id + " carries on in the state case "
+                                + (dep.length() > 0 ? dep : "before") + " left");
+                    }
+                }
+                // Setup: what the case needs in place before its own steps, in the same language as the steps.
+                if (c.hasSetup()) {
+                    ScriptedStrategy setup = new ScriptedStrategy(null, c.setupScript(), appName);
+                    Tester set = new Tester(ui, setup, pkg, listener);
+                    set.appName = appName;
+                    set.budgetMs = Math.max(20000L, budgetPerCaseMs / 4);
+                    set.maxTransitions = 20;
+                    set.run(false);
+                    if (setup.failedStep.length() > 0) {
+                        notRun(r, "setup did not complete: \"" + setup.failedStep + "\" - " + setup.failureSeen);
+                        continue;
+                    }
+                }
                 ScriptedStrategy s = new ScriptedStrategy(null, c.script(), appName);
                 Tester t = new Tester(ui, s, pkg, listener);
                 t.shotter = shotter;
@@ -103,25 +155,43 @@ public final class CaseRunner {
         return out;
     }
 
+    /** Records a case that never ran, with the reason, and says it in the log. */
+    private static void notRun(Result r, String why) {
+        r.notRun = true;
+        r.notRunWhy = why;
+        r.passed = false;
+        r.stepsTotal = 0;
+        Log.add("cases: case " + r.testCase.id + " did not run - " + why);
+    }
+
     /** The report: a table of cases first, then the one that broke in detail. */
     public static String report(List<Result> results, String product, String appName, String source) {
-        int passed = 0;
-        for (Result r : results) if (r.passed) passed++;
+        int passed = 0, notRun = 0;
+        for (Result r : results) {
+            if (r.passed) passed++;
+            else if (r.notRun) notRun++;
+        }
         StringBuilder b = new StringBuilder();
         b.append("# ").append(product == null || product.length() == 0 ? "Mira Lens" : product)
                 .append(" \u00b7 ").append(appName).append('\n');
         b.append("test cases").append(source == null || source.length() == 0 ? "" : " \u00b7 " + source)
                 .append("\n\n");
         b.append("Result: ").append(passed).append(" of ").append(results.size())
-                .append(results.size() == 1 ? " case passed.\n\n" : " cases passed.\n\n");
+                .append(results.size() == 1 ? " case passed" : " cases passed");
+        if (notRun > 0) b.append(", ").append(notRun).append(" did not run");
+        b.append(".\n\n");
 
         b.append("## The cases\n");
         for (Result r : results) {
-            b.append("- ").append(r.passed ? "\u2713" : "\u2717").append(' ').append(r.testCase.id)
+            b.append("- ").append(r.passed ? "\u2713" : r.notRun ? "\u25CB" : "\u2717").append(' ')
+                    .append(r.testCase.id)
                     .append(" \u00b7 ").append(r.stepsDone).append(" of ").append(r.stepsTotal)
                     .append(r.stepsTotal == 1 ? " step" : " steps");
-            if (!r.passed && r.failedStep.length() > 0) b.append(" \u00b7 stopped at \"").append(r.failedStep)
-                    .append('"');
+            if (r.notRun) b.append(" \u00b7 did not run: ").append(r.notRunWhy);
+            if (!r.passed && !r.notRun && r.failedStep.length() > 0) {
+                b.append(" \u00b7 stopped at \"").append(r.failedStep).append('"');
+            }
+            if (r.sameSession) b.append(" \u00b7 same session as the case before");
             String pre = r.testCase.precondition();
             if (pre.length() > 0) b.append(" \u00b7 precondition: ").append(pre);
             b.append('\n');
@@ -130,7 +200,7 @@ public final class CaseRunner {
 
         boolean anyDetail = false;
         for (Result r : results) {
-            if (r.passed) continue;
+            if (r.passed || r.notRun) continue;
             if (!anyDetail) {
                 b.append("## Where each case stopped\n");
                 anyDetail = true;
@@ -149,9 +219,13 @@ public final class CaseRunner {
         }
 
         b.append("## How the cases were run\n");
-        b.append("Each case started from the app's own root screen, in the order of the sheet. The app was "
-                + "brought back to that screen before every case, which clears its task: the process may still "
-                + "be alive, so this is a relaunch and not a cold start. A case that needs a login or a one-time "
+        b.append("Each case started from the app's own root screen, in the order of the sheet, unless it asks to "
+                + "carry on in the same session as the case before it. A fresh start brings the app back to that "
+                + "screen, which clears its task: the process may still be alive, so this is a relaunch and not a "
+                + "cold start. A case with a Setup column has those steps carried out first, and a case that "
+                + "depends on another runs only when that one passed - otherwise it is marked not run rather than "
+                + "failed, because the app was never given its chance. A row marked manual is never attempted: it "
+                + "is a person's step, and it is reported as not run. A case that needs a login or a one-time "
                 + "code stops there and says so; Mira never types either.\n");
         return b.toString();
     }
@@ -167,15 +241,22 @@ public final class CaseRunner {
         for (Result r : results) {
             boolean caseFailed = !r.passed;
             int cursor = 0;                       // the script line this row starts at
-            for (Cases.Row row : r.testCase.rows) {
-                int stepLine = cursor;
-                int expectLine = row.expected.length() > 0 ? cursor + 1 : -1;
-                cursor += row.expected.length() > 0 ? 2 : 1;
+            for (Cases.RowPlan plan : r.testCase.plan()) {
+                Cases.Row row = plan.row;
+                int stepLine = plan.stepLine;
+                int expectLine = plan.expectLine;
                 boolean stepDone = lineDone(r, stepLine);
                 boolean expectDone = expectLine < 0 || lineDone(r, expectLine);
                 String result;
                 String note = "";
-                if (stepDone && expectDone) {
+                if (row.manual()) {
+                    result = "NOT RUN";
+                    note = row.skip() ? "Marked skip in the sheet."
+                            : "A person does this one: a machine must not.";
+                } else if (r.notRun) {
+                    result = "NOT RUN";
+                    note = r.notRunWhy;
+                } else if (stepDone && expectDone) {
                     result = "PASS";
                 } else if (caseFailed && !stepDone) {
                     result = "FAIL";
