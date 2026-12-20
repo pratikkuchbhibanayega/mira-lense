@@ -594,6 +594,7 @@ public final class AuditTests {
         swipeNavigationTests();
         replayPreviousTests();
         sweepUntilFoundTests();
+        stopDuringSweepTests();
         drawWaitTests();
         pictureAndSafetyTests();
         wordsThenButtonsTests();
@@ -2747,6 +2748,47 @@ public final class AuditTests {
         ok("sweep: one unchanged swipe is not enough to stop, two are",
                 flat.scrolls == 2 && Log.text().contains("two swipes in a row showed nothing new"),
                 "scrolls=" + flat.scrolls + " log=" + Log.text());
+    }
+
+    /** His rule from 3:32 PM: Stop has to stop, inside a second, and the log must survive it. */
+    static void stopDuringSweepTests() throws Exception {
+        Log.clear();
+        // a screen that keeps giving new content, so the reading would run its full budget without Stop
+        FakeApp app = new FakeApp().screen("Home", text(1, "Your feed", 120));
+        java.util.List<List<El>> rounds = new ArrayList<List<El>>();
+        for (int i = 0; i < 8; i++) {
+            rounds.add(new ArrayList<El>(Arrays.asList(text(10 + i, "card number " + i, 400 + i * 10))));
+        }
+        app.belowInRounds("Home", rounds.toArray(new List[0]));
+        ScriptedStrategy s = new ScriptedStrategy(null,
+                Script.parse("expect a card that is never there at all"), "Example");
+        Tester t = tester(app, s);
+        final long[] stoppedAfter = {0};
+        Thread stopper = new Thread(new Runnable() {
+            public void run() {
+                try {
+                    Thread.sleep(900);
+                } catch (InterruptedException ignored) {
+                }
+                long at = System.currentTimeMillis();
+                t.stopFlag = true;
+                stoppedAfter[0] = at;
+            }
+        });
+        long startedAt = System.currentTimeMillis();
+        stopper.start();
+        t.run();
+        long took = System.currentTimeMillis() - startedAt;
+        ok("stop: pressing Stop ends the run inside about a second, not after the reading budget",
+                took < 4000, "run took " + took + " ms");
+        ok("stop: the run says it was stopped by you", t.endKind.equals("manual")
+                        || (t.endReason != null && t.endReason.toLowerCase().contains("stopped")),
+                "end=" + t.endKind + " why=" + t.endReason);
+        ok("stop: the log still has what happened before the stop",
+                Log.text().contains("read the whole screen") || Log.text().contains("expect:"), Log.text());
+
+        // the reading stops on the flag even without any other action
+        ok("stop: the reading checks the flag between swipes", app.scrolls <= 4, "scrolls=" + app.scrolls);
     }
 
     /** A busy provider must not spend the run asleep: one or two tries, then the local path. */

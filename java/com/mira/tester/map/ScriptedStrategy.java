@@ -441,12 +441,12 @@ public final class ScriptedStrategy implements Strategy {
         pictureText = "";
         // The platform rate-limits screenshots, and a burst of them is what a hang looks like from the outside:
         // one more try after a short wait, rather than a screenshot straight after a screenshot.
-        if (System.currentTimeMillis() - lastPictureAt < PICTURE_GAP_MS) settle(PICTURE_GAP_MS / 2);
+        if (System.currentTimeMillis() - lastPictureAt < PICTURE_GAP_MS) pause(PICTURE_GAP_MS / 2);
         lastPictureAt = System.currentTimeMillis();
         try {
             java.util.List<Seen> seen = eye.look();
             if ((seen == null || seen.isEmpty()) && System.currentTimeMillis() - lastPictureAt < PICTURE_GAP_MS) {
-                settle(PICTURE_GAP_MS);
+                pause(PICTURE_GAP_MS);
                 lastPictureAt = System.currentTimeMillis();
                 seen = eye.look();
             }
@@ -957,7 +957,7 @@ public final class ScriptedStrategy implements Strategy {
      * else, so it is refused. One replay per step, never a loop.
      */
     private boolean replayPrevious(Snapshot now) {
-        if (retryUsed || retryReturnTo >= 0) return false;
+        if (stopped() || retryUsed || retryReturnTo >= 0) return false;
         if (lastActionMoved || lastActionLine < 0 || lastActionLine >= step) return false;
         Step before = Step.of(script.step(lastActionLine));
         if (before.kind != Step.Kind.TAP) return false;
@@ -1057,6 +1057,14 @@ public final class ScriptedStrategy implements Strategy {
     /** The driver, so a check can read the whole screen instead of only the part in front. Set by the tester. */
     public com.mira.tester.audit.AppUi ui;
 
+    /** The tester, for its stop flag: a long reading must stop the moment a person presses Stop. */
+    public Tester tester;
+
+    /** True when the person has pressed Stop: every wait and every loop checks this at its boundaries. */
+    private boolean stopped() {
+        return tester != null && tester.stopFlag;
+    }
+
     /** What a screen is, for telling "the same screen, scrolled" from "a different screen". */
     private static String identity(Snapshot now) {
         if (now == null) return "";
@@ -1100,7 +1108,11 @@ public final class ScriptedStrategy implements Strategy {
                     break;
                 }
                 // The gesture is dispatched, not performed: read after it has had time to move the page.
-                settle(SWIPE_SETTLE_MS);
+                pause(SWIPE_SETTLE_MS);
+                if (stopped()) {
+                    why = "you stopped the run";
+                    break;
+                }
                 Snapshot s = ui.read();
                 if (s == null) {
                     why = "the screen could not be read after a swipe";
@@ -1128,14 +1140,19 @@ public final class ScriptedStrategy implements Strategy {
                 lastText = text;
                 swipes++;
                 seen.append(' ').append(text);
+                Log.add("expect: after " + swipes + (swipes == 1 ? " swipe" : " swipes") + ", "
+                        + found(seen.toString(), checks) + " of " + checks.size()
+                        + " checks on this screen are found");
                 if (allFound(seen.toString(), checks)) {
                     why = "every check on this screen was found";
                     break;
                 }
             }
             if (why.length() == 0 && swipes >= SWIPE_CAP) why = "the cap of " + SWIPE_CAP + " swipes was reached";
-            ui.toTop();
-            settle(SWIPE_SETTLE_MS);
+            if (!stopped()) {
+                ui.toTop();
+                pause(SWIPE_SETTLE_MS);
+            }
             Snapshot top = ui.read();
             if (top != null && identity(top).equals(here)) {
                 seen.append(' ').append(words(top));
@@ -1168,6 +1185,14 @@ public final class ScriptedStrategy implements Strategy {
         return out;
     }
 
+    /** How many of the checks this screen still has to answer are in what has been read so far. */
+    private static int found(String read, java.util.List<String> checks) {
+        int n = 0;
+        if (checks == null) return 0;
+        for (String c : checks) if (Step.passes(read, c)) n++;
+        return n;
+    }
+
     /** True when every check this screen still has to answer is in what has been read so far. */
     private static boolean allFound(String read, java.util.List<String> checks) {
         if (checks == null || checks.isEmpty()) return false;
@@ -1180,12 +1205,23 @@ public final class ScriptedStrategy implements Strategy {
     /** The least time between two screenshots, because the platform rate-limits them. */
     private static final long PICTURE_GAP_MS = 700;
 
-    /** A short wait, so a dispatched gesture has time to move the page before the screen is read. */
-    private static void settle(long ms) {
-        try {
-            Thread.sleep(ms);
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
+    /**
+     * A short wait, in slices, so Stop is honoured inside it rather than after it.
+     *
+     * A person pressing Stop must not wait for Mira: every wait here is cut to 100 ms slices, and each slice
+     * checks the stop flag, so the longest anything can hold on after Stop is one slice.
+     */
+    private void pause(long ms) {
+        long left = ms;
+        while (left > 0 && !stopped()) {
+            long slice = Math.min(100, left);
+            try {
+                Thread.sleep(slice);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                return;
+            }
+            left -= slice;
         }
     }
 
@@ -1216,8 +1252,8 @@ public final class ScriptedStrategy implements Strategy {
 
     /** The most swipes one reading takes, so a screen that keeps growing cannot eat the run's time. */
     private static final int SWIPE_CAP = 10;
-    /** The longest one reading may take, wall clock, whatever the screen does. */
-    private static final long SWEEP_MS = 20000;
+    /** The longest one screen's reading may take, wall clock: his rule, about ten seconds, not minutes. */
+    private static final long SWEEP_MS = 10000;
     /** How long a swipe is given to move the page before the screen is read: the gesture is dispatched, not run. */
     private static final long SWIPE_SETTLE_MS = 450;
 

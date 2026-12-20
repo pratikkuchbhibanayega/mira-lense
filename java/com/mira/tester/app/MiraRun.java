@@ -283,7 +283,8 @@ public final class MiraRun {
             Llm llm = new HttpLlm(Store.providerId(ctx), Store.base(ctx), Store.key(ctx), Store.model(ctx));
             engine = new Engine(cfg, new AndroidChatUi(), llm, listener);
             engine.net = new AndroidNet(ctx);
-            Log.clear();
+            // The log is never cleared: a person reading it after a stop must still see what happened before.
+            Log.add("=== new run ===");
             Log.add("target app: " + fg);
             Log.add("model: " + Store.model(ctx) + " · max turns " + cfg.maxTurns + " · settle "
                     + cfg.settleSeconds + "s");
@@ -436,7 +437,7 @@ public final class MiraRun {
             auditor.appName = appName;
             auditor.budgetMs = Math.max(1, cfg.exploreMinutes) * 60000L;
             auditor.maxTransitions = Math.max(5, cfg.exploreActions);
-            Log.clear();
+            Log.add("=== new run ===");
             Log.add("mira " + version(ctx) + " \u00b7 mode: " + mode + " \u00b7 app " + appName + " (" + fg
                     + ") \u00b7 budget " + cfg.exploreMinutes + " min \u00b7 model " + Store.model(ctx));
             if ("script".equals(mode)) {
@@ -542,7 +543,7 @@ public final class MiraRun {
         };
         final long perCaseMs = Math.max(1, cfg.exploreMinutes) * 60000L;
         final int perCaseActions = Math.max(5, cfg.exploreActions);
-        Log.clear();
+        Log.add("=== new run ===");
         Log.add("mira " + version(ctx) + " \u00b7 mode: cases \u00b7 app " + runApp + " (" + fg + ") \u00b7 "
                 + cases.size() + " cases \u00b7 model " + Store.model(ctx));
         state = State.RUNNING;
