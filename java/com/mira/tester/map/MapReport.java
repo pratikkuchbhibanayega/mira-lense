@@ -567,7 +567,14 @@ public final class MapReport {
         int at = Math.min(Steps.actionAt(script, Math.max(0, t.scriptLineNow())), Math.max(1, total));
         java.util.List<ScriptedStrategy.Failure> fails = t.scriptFailures();
         b.append("Result: ");
-        if ("script_failures".equals(kind)) {
+        // The clock is not the app's fault, and a report that reads like a failure when the time ran out is a
+        // report that blames the app under test. It says what it stopped at and which step it was on.
+        if ("time".equals(t.endKind) || "budget".equals(t.endKind)) {
+            String why = t.endReason == null || t.endReason.length() == 0 ? "" : " (" + t.endReason + ")";
+            b.append("stopped at the time budget, on step ").append(at).append(" of ").append(total)
+                    .append(why).append(". What it covered is below: the steps after that were never attempted, "
+                    + "so they are not failures of the app.\n\n");
+        } else if ("script_failures".equals(kind)) {
             b.append(t.scriptScore()).append(".\n\n");
         } else if ("script_failed".equals(kind)) {
             b.append("stopped at step ").append(at).append(" of ").append(total).append(".\n\n");

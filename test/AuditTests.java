@@ -692,6 +692,7 @@ public final class AuditTests {
         deepSweepTests();
         backArrowTests();
         caseSummaryTests();
+        timeBudgetReportTests();
         stopDuringSweepTests();
         wholeScreenLoopTests();
         changedNothingTests();
@@ -3430,6 +3431,32 @@ public final class AuditTests {
                 md.contains("1 step, 1 check"), md);
         ok("report: a clean run leads with what it got through",
                 md.contains("every step ran and every check held"), md);
+    }
+
+    /**
+     * His long ride: a 219-row sheet in one launch. If the clock runs out, the report has to say so plainly and
+     * name the step, not read as the app failing.
+     */
+    static void timeBudgetReportTests() throws Exception {
+        String csv = "Case ID,Step,Expected\n"
+                + "LIB-00,tap Think Act Feel Better,A practice\n"
+                + "LIB-00,tap Sleep Sounds,Rain by the Porch\n";
+        com.mira.tester.audit.Script flow = com.mira.tester.audit.Cases.flow(csv);
+        FakeApp app = new FakeApp().screen("Home", text(1, "Library", 120),
+                el(2, "Think Act Feel Better", true, false, "", 300));
+        app.screen("Pack", text(1, "A practice", 120), el(2, "Sleep Sounds", true, false, "", 300));
+        app.screen("Sounds", text(1, "Rain by the Porch", 120));
+        app.go("Home", "Think Act Feel Better", "Pack");
+        app.go("Pack", "Sleep Sounds", "Sounds");
+        ScriptedStrategy s = new ScriptedStrategy(null, flow, "Example");
+        Tester t = tester(app, s);
+        t.run();
+        t.endKind = "time";
+        t.endReason = "The 25 minute run finished. 3 screens.";
+        String md = MapReport.build(t, "Mira Lens", true, flow, com.mira.tester.audit.Cases.bands(csv));
+        ok("budget: the report says the clock stopped it, not the app",
+                md.contains("stopped at the time budget, on step") && md.contains("25 minute run finished")
+                        && md.contains("not failures of the app"), md.split("\n")[3]);
     }
 
     /** His rule from 3:32 PM: Stop has to stop, inside a second, and the log must survive it. */
