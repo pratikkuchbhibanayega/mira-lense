@@ -689,6 +689,8 @@ public final class AuditTests {
         oneWayMatchTests();
         backOnceTests();
         failureDoesNotAbortTests();
+        deepSweepTests();
+        backArrowTests();
         stopDuringSweepTests();
         wholeScreenLoopTests();
         changedNothingTests();
@@ -3333,6 +3335,64 @@ public final class AuditTests {
         t2.run();
         ok("failure: two in a row on the same screen do mark the rest not reached",
                 Log.text().contains("marked not reached"), Log.text());
+    }
+
+    /**
+     * His run at 19:30: the Sleep Stories list still had new items at the tenth swipe, the ten-swipe cap cut the
+     * reading off, and the last eight checks failed.
+     */
+    static void deepSweepTests() throws Exception {
+        Log.clear();
+        FakeApp app = new FakeApp().screen("Home", text(1, "Sleep Stories", 120));
+        List<List<El>> rounds = new ArrayList<List<El>>();
+        String[] words = {"alpha", "bravo", "charlie", "delta", "echo", "foxtrot", "golf", "hotel", "india",
+                "juliet", "kilo", "lima", "zanzibar"};
+        for (int i = 0; i < words.length; i++) {
+            rounds.add(new ArrayList<El>(Arrays.asList(text(100 + i * 2, words[i] + " card", 300 + i * 40),
+                    text(101 + i * 2, words[i] + " note", 320 + i * 40))));
+        }
+        app.belowInRounds("Home", rounds.toArray(new List[0]));
+        ScriptedStrategy s = new ScriptedStrategy(null,
+                Script.parse("expect zanzibar card; expect zanzibar note"), "Example");
+        Tester t = tester(app, s);
+        t.run();
+        ok("sweep: a long list is read to its end", s.failures.isEmpty(),
+                "failures=" + s.failures.size() + " scrolls=" + app.scrolls + " log=" + Log.text());
+        ok("sweep: the log says how deep the reading went", Log.text().contains("read the whole screen (13 swipes"),
+                Log.text());
+    }
+
+    /**
+     * His run at 19:29: "the app's own Back" was a content card called "Rain by the Porch", so a step that meant
+     * to leave the screen started playing audio.
+     */
+    static void backArrowTests() throws Exception {
+        Log.clear();
+        FakeApp app = new FakeApp().screen("Home", text(1, "Your feed", 120), el(2, "Open", true, false, "", 300));
+        app.screen("Library", text(1, "Library", 120),
+                el(3, "", true, false, "", 120),                       // the bare arrow at the top left
+                el(4, "Rain by the Porch", true, false, "", 500));     // a content card
+        app.go("Home", "Open", "Library");
+        ScriptedStrategy s = new ScriptedStrategy(null, Script.parse("tap open; tap back; expect your feed"),
+                "Example");
+        Tester t = tester(app, s);
+        t.run();
+        ok("back: the arrow is pressed, never the content card",
+                app.tapIndexes.contains(3) && !app.tapIndexes.contains(4),
+                "taps=" + app.tapIndexes + " log=" + Log.text());
+
+        // no arrow at all: the system back is used, and the card is still never pressed
+        Log.clear();
+        FakeApp plain = new FakeApp().screen("Home", text(1, "Your feed", 120), el(2, "Open", true, false, "", 300));
+        plain.screen("Library", text(1, "Library", 120), el(4, "Rain by the Porch", true, false, "", 500));
+        plain.go("Home", "Open", "Library");
+        ScriptedStrategy s2 = new ScriptedStrategy(null, Script.parse("tap open; tap back; expect your feed"),
+                "Example");
+        Tester t2 = tester(plain, s2);
+        t2.run();
+        ok("back: with no arrow the system back is used, and no content control is pressed",
+                plain.backs >= 1 && !plain.tapIndexes.contains(4),
+                "backs=" + plain.backs + " taps=" + plain.tapIndexes + " log=" + Log.text());
     }
 
     /** His rule from 3:32 PM: Stop has to stop, inside a second, and the log must survive it. */

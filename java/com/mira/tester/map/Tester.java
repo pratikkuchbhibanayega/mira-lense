@@ -554,7 +554,7 @@ public final class Tester {
      * A device log is the only evidence of what ran, and a log that looks like an older build cannot be told
      * from an older build. This line makes the next log say which code is live, instead of leaving it a guess.
      */
-    public static final String BUILD_MARKER = "gate=value-only place=anchor expect=picture+ocr edge=clamped look=quiet age=consume-past-checks wait=still model=budget report=pictures sheet=clear cases=complex expect=forms check=soft script=quiet check=whole-screen swipe=content retry=previous sweep=until-progress stop=live swipe=drag launch=guarded loop=guarded tap=fails swipe=evidence ensure=tab reading=stands tap=where-read steps=verbatim match=one-way picture=one-way back=once fail=next-only";
+    public static final String BUILD_MARKER = "gate=value-only place=anchor expect=picture+ocr edge=clamped look=quiet age=consume-past-checks wait=still model=budget report=pictures sheet=clear cases=complex expect=forms check=soft script=quiet check=whole-screen swipe=content retry=previous sweep=until-progress stop=live swipe=drag launch=guarded loop=guarded tap=fails swipe=evidence ensure=tab reading=stands tap=where-read steps=verbatim match=one-way picture=one-way back=once fail=next-only sweep=adaptive back=arrow-only";
 
     public void run(boolean fresh) {
         startedAt = System.currentTimeMillis();
@@ -1599,30 +1599,41 @@ public final class Tester {
         }
     }
 
-    /** The app's own way back on this screen: an up arrow or a close control, never the system button. */
+    /**
+     * The app's own way back on this screen: an up arrow or a close control, never the system button.
+     *
+     * Found by where it is and what it is, not by its words: his Sleep Stories list had a card called "Rain by
+     * the Porch" pressed as "the app's own Back", which started playing audio instead of leaving the screen. A
+     * back arrow sits in the top-left corner, is small, and is either a bare icon or says one short word.
+     */
     public AppMap.Action inAppBack(AppMap.Node node, Snapshot now) {
-        AppMap.Action best = null;
+        if (now == null || now.width <= 0 || now.height <= 0) return null;
+        El best = null;
         int bestScore = 0;
-        for (AppMap.Action a : node.actions.values()) {
-            if (!"tap".equals(a.kind)) continue;
-            String l = a.label == null ? "" : a.label.trim();
-            if (l.length() == 0 || l.length() > 24) continue;
-            if (WALL.matcher(l).find()) continue;
-            int score;
-            if (UP_WORDS.matcher(l).find()) score = 4;
-            else if (CLOSE_WORDS.matcher(l).find()) score = 2;
-            else continue;
-            for (El e : now.els) {
-                if (e.index != a.index) continue;
-                if (e.t < now.height / 4) score++;             // an up arrow lives at the top
-                if (e.l < now.width / 3) score++;              // and at the left
-            }
+        for (El e : now.els) {
+            if (!e.visible || !e.enabled || !e.clickable) continue;
+            if (e.t > now.height / 5) continue;                    // a back arrow lives at the top
+            if (e.l > now.width / 4) continue;                     // and at the left
+            String l = e.label().trim();
+            if (l.length() > 12) continue;                         // a card's name is never a back arrow
+            if (l.length() > 0 && !UP_WORDS.matcher(l).find() && !CLOSE_WORDS.matcher(l).find()) continue;
+            if (l.length() > 0 && WALL.matcher(l).find()) continue;
+            int score = 1;
+            if (l.length() == 0) score += 2;                       // a bare icon is what an arrow usually is
+            if (UP_WORDS.matcher(l).find()) score += 3;
+            else if (CLOSE_WORDS.matcher(l).find()) score += 1;
+            if (e.t < now.height / 10) score++;
+            if (e.l < now.width / 10) score++;
+            if (e.r - e.l > now.width / 5) score -= 2;             // a wide bar is not an arrow
             if (score > bestScore) {
                 bestScore = score;
-                best = a;
+                best = e;
             }
         }
-        return best;
+        if (best == null) return null;
+        AppMap.Action a = new AppMap.Action("tap", best.index, best.label(), "the app's own way back");
+        a.gen = now.gen;
+        return a;
     }
 
     /**

@@ -1667,7 +1667,8 @@ public final class ScriptedStrategy implements Strategy {
                     break;
                 }
             }
-            if (why.length() == 0 && swipes >= SWIPE_CAP) why = "the cap of " + SWIPE_CAP + " swipes was reached";
+            if (why.length() == 0 && swipes >= SWIPE_CAP) why = "the backstop of " + SWIPE_CAP + " swipes was "
+                    + "reached while the page was still adding items";
             if (!stopped()) {
                 ui.toTop();
                 pause(SWIPE_SETTLE_MS);
@@ -1856,8 +1857,12 @@ public final class ScriptedStrategy implements Strategy {
     /** How many blocking failures have landed on the screen that is still in front. */
     private int blockedOnScreen = 0;
 
-    /** The most swipes one reading takes, so a screen that keeps growing cannot eat the run's time. */
-    private static final int SWIPE_CAP = 10;
+    /**
+     * The most swipes one reading takes. His Sleep Stories list still had new items at the tenth swipe, so the
+     * depth is set by what the page does - it keeps going while a swipe reveals something new and stops when one
+     * adds nothing - and this is only the backstop.
+     */
+    private static final int SWIPE_CAP = 25;
     /**
      * Ten seconds without progress ends the reading, not ten seconds in total.
      *
