@@ -144,7 +144,7 @@ public final class ScriptedStrategy implements Strategy {
         attempts = 0;
         scrolls = 0;
         failedStep = "";
-        Log.add("script: continuing at step " + (step + 1) + " (\"" + script.step(step) + "\")");
+        Log.add("script: continuing at step " + Steps.actionAt(script, step) + " (\"" + script.step(step) + "\")");
     }
 
     public int stepIndex() {
@@ -407,7 +407,7 @@ public final class ScriptedStrategy implements Strategy {
                 }
             }
             if (held) {
-                Log.add("script: step " + (step + 1) + " holds (\"" + s.raw + "\")");
+                Log.add("script: step " + Steps.actionAt(script, step) + " holds (\"" + s.raw + "\")");
                 markLine(step);
                 stepsDone++;
                 step++;
@@ -465,7 +465,7 @@ public final class ScriptedStrategy implements Strategy {
             return null;
         }
         if (direct != null) {
-            Log.add("script: step " + (step + 1) + " \"" + s.raw + "\" -> " + direct.words());
+            Log.add("script: step " + Steps.actionAt(script, step) + " \"" + s.raw + "\" -> " + direct.words());
             pending = direct;
             return direct;
         }
@@ -482,21 +482,40 @@ public final class ScriptedStrategy implements Strategy {
             fail(now, visualProblem + ", so Mira did not tap it");
             return null;
         }
+        // The reading may already have seen this control, further down the screen than what is in front. Go back
+        // to the place it was read, check the words are really there, and only then tap them.
+        if (s.kind == Step.Kind.TAP) {
+            AppMap.Action byReading = tapWhereRead(now, s);
+            if (byReading != null) {
+                pending = byReading;
+                return byReading;
+            }
+        }
         // Nothing on the visible screen matches. Before calling the step broken, sweep the screen the way a
         // person would: down, down again, back to the top, then sideways. Each move is checked on the next
-        // read, so a control below the fold or off to the side is found instead of reported missing.
-        if (canScroll(now) && sweep < 4) {
+        // read, so a control below the fold or off to the side is found instead of reported missing. A screen
+        // the reading already scrolled counts as scrollable even when no node admits to it: his feed's list
+        // does not set the flag, which is why a row the reading had found was reported missing.
+        // How far down to look: as deep as the reading went on this screen, and two swipes on a screen nobody has
+        // read yet. Looking only two swipes down a screen the reading walked three swipes down is how the
+        // reading's own work got thrown away a second time.
+        boolean scrolls = canScroll(now) || screenScrolls(identity(now));
+        int down = screenScrolls(identity(now)) ? 4 : 2;
+        if (scrolls && sweep < down + 2) {
             sweep++;
-            if (sweep <= 2) {
-                Log.add("script: nothing on this screen matches step " + (step + 1)
-                        + ", so Mira scrolls down to look (" + sweep + " of 2)");
+            if (sweep <= down) {
+                attempts = 0;            // a look further down the screen is progress, not a failed attempt
+                Log.add("script: nothing on this screen matches step " + Steps.actionAt(script, step)
+                        + ", so Mira scrolls down to look (" + sweep + " of " + down + ")");
                 return new AppMap.Action("scroll", -1, "", "looking down the screen for this control");
             }
-            if (sweep == 3) {
-                Log.add("script: still nothing for step " + (step + 1) + ", so Mira goes back to the top");
+            if (sweep == down + 1) {
+                attempts = 0;
+                Log.add("script: still nothing for step " + Steps.actionAt(script, step) + ", so Mira goes back to the top");
                 return new AppMap.Action("totop", -1, "", "back to the top of the screen");
             }
-            Log.add("script: still nothing for step " + (step + 1) + ", so Mira looks sideways");
+            attempts = 0;
+            Log.add("script: still nothing for step " + Steps.actionAt(script, step) + ", so Mira looks sideways");
             return new AppMap.Action("sideways", -1, "", "looking across the screen");
         }
         if (replayPrevious(now)) return null;
@@ -918,7 +937,8 @@ public final class ScriptedStrategy implements Strategy {
      */
     private AppMap.Action matchPicture(Snapshot now, Step s) {
         if (eye == null) return null;
-        if (!Picture.shortLabel(s.text)) return null;
+        String wanted = Step.withoutVerb(s.text);
+        if (!Picture.shortLabel(wanted)) return null;
         java.util.List<Seen> seen;
         try {
             seen = eye.look();
@@ -930,7 +950,7 @@ public final class ScriptedStrategy implements Strategy {
             pictureSaid = "the picture could not be read";
             return null;
         }
-        Seen hit = Picture.find(seen, s.text);
+        Seen hit = Picture.find(seen, wanted);
         if (hit == null) {
             pictureSaid = "the picture was read, " + seen.size() + " lines, and none was a single match";
             Log.add("picture: \"" + s.raw + "\" is not in the tree and the picture shows no single match");
@@ -942,6 +962,83 @@ public final class ScriptedStrategy implements Strategy {
         AppMap.Action a = AppMap.Action.at(hit.cx(), hit.cy(), hit.text);
         a.gen = now == null ? 0 : now.gen;
         return a;
+    }
+
+    /**
+     * A tap for a line the reading already saw, at the place the reading saw it.
+     *
+     * The screen may have changed since, so nothing here is tapped blind: Mira scrolls to the depth the line was
+     * read at, reads the screen again, and taps only when the words are actually there - in the tree, or in the
+     * picture at a box the reader placed. If they are not there any more it says so and lets the ordinary search
+     * run, which is the same rule a check follows.
+     */
+    private AppMap.Action tapWhereRead(Snapshot now, Step s) {
+        if (ui == null || now == null) return null;
+        String here = identity(now);
+        int depth = depthOf(here, s.text);
+        if (depth < 0) return null;
+        Log.add("script: \"" + s.raw + "\" is not in front, but the reading saw it "
+                + (depth == 0 ? "on this screen" : depth + (depth == 1 ? " swipe" : " swipes") + " down")
+                + ", so Mira goes back to that place and looks again");
+        try {
+            for (int i = 0; i <= depth + 1; i++) {
+                if (i > 0) {
+                    if (stopped() || !ui.scroll()) break;
+                    pause(SWIPE_SETTLE_MS);
+                }
+                Snapshot cur = ui.read();
+                if (cur == null) break;
+                if (!identity(cur).equals(here)) {
+                    restoreTo(here);
+                    break;
+                }
+                AppMap.Action hit = inFront(cur, s);
+                if (hit != null) {
+                    Log.add("script: the reading's place holds \"" + s.raw + "\" at "
+                            + (i == 0 ? "the top of the screen" : i + (i == 1 ? " swipe" : " swipes") + " down")
+                            + ", so Mira taps it there");
+                    return hit;
+                }
+            }
+            if (!stopped()) {
+                ui.toTop();
+                pause(SWIPE_SETTLE_MS);
+            }
+        } catch (Exception e) {
+            Log.add("script: going back to where the reading saw \"" + s.raw + "\" failed ("
+                    + (e.getMessage() == null ? e.toString() : e.getMessage()) + ")");
+        }
+        Log.add("script: the reading saw \"" + s.raw + "\" but it is not at that place any more, so Mira looks "
+                + "the way it always does");
+        return null;
+    }
+
+    /** What carries the step's words on this screen right now: a control first, then the picture. */
+    private AppMap.Action inFront(Snapshot cur, Step s) {
+        El best = null;
+        for (El e : cur.els) {
+            if (!e.visible || !e.enabled || !e.clickable) continue;
+            if (!Step.matches(e.label(), s.text)) continue;
+            if (Visual.check(e, cur) != Visual.Problem.NONE) continue;
+            if (best == null || area(e) > area(best)) best = e;
+        }
+        if (best != null) {
+            if (Gate.destructive(best.label())) return null;
+            return tap(best, cur);
+        }
+        if (eye == null) return null;
+        try {
+            java.util.List<Seen> seen = eye.look();
+            Seen hit = Picture.find(seen, Step.withoutVerb(s.text));
+            if (hit == null) return null;
+            Log.add("script: the picture at this place shows \"" + hit.text + "\" at " + hit.cx() + ","
+                    + hit.cy() + ", so the tap comes from the picture");
+            AppMap.Action a = AppMap.Action.at(hit.cx(), hit.cy(), hit.text);
+            a.gen = cur.gen;
+            return a;
+        } catch (Exception e) {
+            return null;
+        }
     }
 
     /** True when a control with this label was on the screen Mira just read. */
@@ -993,7 +1090,7 @@ public final class ScriptedStrategy implements Strategy {
         if (edge.navigated()) {
             Step landed = Step.of(currentStep());
             if (landed.kind == Step.Kind.TYPE && landed.text.length() > 0) lastValue = landed.text;
-            Log.add("script: step " + (step + 1) + " done (\"" + currentStep() + "\")");
+            Log.add("script: step " + Steps.actionAt(script, step) + " done (\"" + currentStep() + "\")");
             gateDid = "";                    // the gate's action has been left behind by a real one
             markLine(step);
             stepsDone++;
@@ -1052,7 +1149,7 @@ public final class ScriptedStrategy implements Strategy {
 
     public boolean skipStep() {
         if (!canSkipStep()) return false;
-        Log.add("script: step " + (step + 1) + " skipped by you (\"" + currentStep() + "\")");
+        Log.add("script: step " + Steps.actionAt(script, step) + " skipped by you (\"" + currentStep() + "\")");
         step++;
         attempts = 0;
         scrolls = 0;
@@ -1223,6 +1320,47 @@ public final class ScriptedStrategy implements Strategy {
     /** Screens where reading further would leave the screen: they are judged on what is in front, once. */
     private final java.util.Set<String> cannotSweep = new java.util.HashSet<String>();
 
+    /**
+     * Where the reading saw each line, per screen: the swipe depth, and the words that were in front there.
+     *
+     * His run at 17:42: the reading found "Staying in the Present" a swipe down the Library screen, walked back
+     * to the top, and the tap that followed looked only at what was in front, found no node and no picture line,
+     * and failed after ten seconds of stillness. The reading's own work is kept here so the tap can go back to
+     * the place the line was read instead of starting the search again from the top.
+     */
+    private final java.util.Map<String, java.util.List<String[]>> seenAt =
+            new java.util.HashMap<String, java.util.List<String[]>>();
+
+    /** Keeps where a line was seen. Depth 0 is the screen as it stood, 1 and up are swipes down. */
+    private void remember(String screen, int depth, String text) {
+        if (screen == null || screen.length() == 0 || text == null || text.length() == 0) return;
+        if (seenAt.size() > 16) seenAt.clear();          // a long run must not grow this without end
+        java.util.List<String[]> marks = seenAt.get(screen);
+        if (marks == null) {
+            marks = new java.util.ArrayList<String[]>();
+            seenAt.put(screen, marks);
+        }
+        marks.add(new String[]{String.valueOf(depth), text});
+    }
+
+    /** How far down the screen the reading saw this line, or -1 when it never did. */
+    private int depthOf(String screen, String text) {
+        java.util.List<String[]> marks = seenAt.get(screen);
+        if (marks == null) return -1;
+        for (String[] m : marks) {
+            if (Step.passes(m[1], text)) return Integer.parseInt(m[0]);
+        }
+        return -1;
+    }
+
+    /** True when the reading proved this screen scrolls, whatever the accessibility tree says. */
+    private boolean screenScrolls(String screen) {
+        java.util.List<String[]> marks = seenAt.get(screen);
+        if (marks == null) return false;
+        for (String[] m : marks) if (!"0".equals(m[0])) return true;
+        return false;
+    }
+
     /** The driver, so a check can read the whole screen instead of only the part in front. Set by the tester. */
     public com.mira.tester.audit.AppUi ui;
 
@@ -1258,6 +1396,7 @@ public final class ScriptedStrategy implements Strategy {
         String picture = pictureWords(now);
         if (picture.length() > 0) seen.append(' ').append(picture);
         String lastText = words(now);
+        remember(here, 0, lastText);
         int swipes = 0;
         int unchanged = 0;
         int recoveries = 0;
@@ -1325,6 +1464,7 @@ public final class ScriptedStrategy implements Strategy {
                 }
                 unchanged = 0;
                 lastText = text;
+                remember(here, swipes + 1, text);
                 lastProgressAt = System.currentTimeMillis();
                 swipes++;
                 seen.append(' ').append(text);
@@ -1346,6 +1486,7 @@ public final class ScriptedStrategy implements Strategy {
             }
             Snapshot top = ui.read();
             if (top != null && identity(top).equals(here)) {
+                remember(here, 0, words(top));
                 seen.append(' ').append(words(top));
                 String p = pictureWords(top);
                 if (p.length() > 0) seen.append(' ').append(p);

@@ -113,6 +113,21 @@ public final class Step {
         return allLabel;
     }
 
+    /**
+     * The step's words without the verb that says what to do with them: "tap Enter code" is "Enter code".
+     *
+     * The picture reader only takes a short label, and "tap Staying in the Present" is five words, so a row a
+     * person can plainly see was refused before the reader even looked at it.
+     */
+    public static String withoutVerb(String text) {
+        String t = text == null ? "" : text.trim();
+        String lower = t.toLowerCase(Locale.US);
+        for (String verb : new String[]{"tap ", "click ", "press ", "hit "}) {
+            if (lower.startsWith(verb)) return t.substring(verb.length()).trim();
+        }
+        return t;
+    }
+
     /** The shape a step is asking for, when it names a control by what it is rather than by its words. */
     public enum Shape {NONE, CLOSE, MENU, SEARCH, FLOATING, NEXT}
 

@@ -437,6 +437,49 @@ public final class AuditTests {
         }
     }
 
+    /**
+     * An app that shows only part of its page, as a phone does: what is below the fold is not in the tree, and a
+     * picture of the screen shows what is in front, not the whole page.
+     */
+    static class PagedApp extends FakeApp {
+        int at = 0;                 // how far down the page is showing
+        int step = 400;             // how far one swipe moves it
+        int window = 600;           // how much of the page is on screen
+        java.util.List<com.mira.tester.audit.Seen> deepPicture = null;
+        int deepFrom = 1200;        // where that picture starts being what the screen shows
+
+        public boolean scroll() {
+            boolean ok = super.scroll();
+            at += step;
+            return ok;
+        }
+
+        public boolean toTop() {
+            boolean ok = super.toTop();
+            at = 0;
+            return ok;
+        }
+
+        public Snapshot read() {
+            Snapshot s = super.read();
+            List<El> front = new ArrayList<El>();
+            for (El e : s.els) if (e.b > at && e.t < at + window) front.add(e);
+            Snapshot win = new Snapshot(s.pkg, s.title(), s.width, s.height, front);
+            win.gen = s.gen;
+            for (El e : front) e.gen = s.gen;
+            return win;
+        }
+
+        public com.mira.tester.audit.Eye eye() {
+            return new com.mira.tester.audit.Eye() {
+                public java.util.List<com.mira.tester.audit.Seen> look() {
+                    looks++;
+                    return at >= deepFrom && deepPicture != null ? deepPicture : picture;
+                }
+            };
+        }
+    }
+
     static El el(int i, String label, boolean clickable, boolean editable, String hint, int top) {
         return new El(i, editable ? "android.widget.EditText" : clickable ? "android.widget.Button"
                 : "android.widget.TextView", "", label, "", hint, 40, top, 1040, top + 90,
@@ -626,6 +669,7 @@ public final class AuditTests {
         sweepProgressBoundTests();
         ensureStepTests();
         readingSurvivesNavigationTests();
+        tapWhereReadTests();
         stopDuringSweepTests();
         wholeScreenLoopTests();
         changedNothingTests();
@@ -2992,6 +3036,66 @@ public final class AuditTests {
                 s3.failures.isEmpty() && Log.text().contains("carried on reading"),
                 "failures=" + s3.failures.size() + " log=" + Log.text());
         ok("reading: the run is still on the screen it was reading", "Home".equals(mid.current), mid.current);
+    }
+
+    /**
+     * His run at 17:42: the reading found "Staying in the Present" a swipe down the Library screen, walked back
+     * to the top, and the tap that followed looked only at what was in front, found no node and no picture line,
+     * and failed after ten seconds of stillness. Work the reading already did was thrown away by the step after it.
+     */
+    static void tapWhereReadTests() throws Exception {
+        // the row is three swipes down, and only in the tree when the page is scrolled to it
+        Log.clear();
+        PagedApp app = new PagedApp();
+        app.screen("Home", text(1, "Your feed", 120), el(2, "Card A", true, false, "", 600),
+                el(3, "Card B", true, false, "", 1000), el(4, "Staying in the Present", true, false, "", 1400));
+        app.screen("Present", text(1, "Staying in the Present", 120), text(2, "A practice", 300));
+        app.go("Home", "Staying in the Present", "Present");
+        ScriptedStrategy s = new ScriptedStrategy(null,
+                Script.parse("expect staying in the present; tap staying in the present"), "Example");
+        Tester t = tester(app, s);
+        t.run();
+        ok("tap: a control the reading saw is tapped at the place it was read", s.failures.isEmpty(),
+                "failures=" + s.failures.size() + " log=" + Log.text());
+        ok("tap: the log says it used the reading's place",
+                Log.text().contains("the reading saw it 3 swipes down")
+                        && Log.text().contains("so Mira taps it there"), Log.text());
+        ok("tap: the tap landed on that row", app.tapIndexes.contains(4), "taps=" + app.tapIndexes);
+
+        // the row is not in the tree at all: only the picture of the scrolled screen shows it
+        Log.clear();
+        PagedApp ocr = new PagedApp();
+        ocr.screen("Home", text(1, "Your feed", 120), el(2, "Card A", true, false, "", 600),
+                el(3, "Card B", true, false, "", 1000), el(4, "Card C", true, false, "", 1400));
+        ocr.screen("Present", text(1, "Staying in the Present", 120));
+        ocr.picture = new ArrayList<com.mira.tester.audit.Seen>();
+        ocr.picture.add(new com.mira.tester.audit.Seen("Your feed", 40, 120, 300, 160));
+        ocr.deepPicture = new ArrayList<com.mira.tester.audit.Seen>();
+        ocr.deepPicture.add(new com.mira.tester.audit.Seen("Staying in the Present", 60, 500, 420, 560));
+        ocr.tapAtGoesTo = "Present";
+        ScriptedStrategy s2 = new ScriptedStrategy(null,
+                Script.parse("expect card b; tap staying in the present"), "Example");
+        s2.setEye(ocr.eye());           // the picture reader, as the app wires it in a real run
+        Tester t2 = tester(ocr, s2);
+        t2.run();
+        ok("tap: a row only the picture carries is tapped at the box the reader placed",
+                s2.failures.isEmpty() && ocr.tapPoints.contains("240,530"),
+                "failures=" + s2.failures.size() + " points=" + ocr.tapPoints + " log=" + Log.text());
+        ok("tap: the log says the tap came from the picture",
+                Log.text().contains("the tap comes from the picture"), Log.text());
+
+        // the negative: something the reading never saw still fails, after the full search
+        Log.clear();
+        FakeApp none = new FakeApp().screen("Home", text(1, "Your feed", 120));
+        ScriptedStrategy s3 = new ScriptedStrategy(null,
+                Script.parse("expect your feed; tap a row that is not there"), "Example");
+        Tester t3 = tester(none, s3);
+        t3.run();
+        ok("tap: a control the reading never saw still fails", s3.failedCount() == 1
+                        && s3.failures.get(0).reason.contains("nothing on this screen matches"),
+                s3.failures.isEmpty() ? "no failures" : s3.failures.get(0).reason);
+        ok("tap: every log line names the same step number",
+                Log.text().contains("step 1") && !Log.text().contains("step 2"), Log.text());
     }
 
     /** His rule from 3:32 PM: Stop has to stop, inside a second, and the log must survive it. */
