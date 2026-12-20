@@ -449,12 +449,14 @@ public final class ScriptedStrategy implements Strategy {
             return null;
         }
         if (blockedStep > 0 && blockedFingerprint.length() > 0 && now != null
-                && now.fingerprint().equals(blockedFingerprint)) {
-            // The step before this one failed and the screen has not moved since. Nothing after it can be
-            // reached, and calling each of them a failure is a report full of noise: one failure, then the rest
-            // marked not reached.
-            Log.add("script: the screen has not changed since step " + blockedStep + " failed, so the "
-                    + notReached() + " steps after it are marked not reached, not failed");
+                && now.fingerprint().equals(blockedFingerprint) && blockedOnScreen >= 2) {
+            // Two steps in a row have now failed on the same unchanged screen. That is the app wedged, and
+            // calling every step after it a failure is a report full of noise: one failure, then the rest marked
+            // not reached. One failure on its own decides nothing - his 19:01 run failed step 3 and then steps
+            // 4 and 5 both succeeded, and the old rule marked thirty steps not reached over it.
+            Log.add("script: two steps in a row have failed and the screen has not changed since step "
+                    + blockedStep + ", so the " + notReached() + " steps after it are marked not reached, "
+                    + "not failed");
             done = true;
             return null;
         }
@@ -468,7 +470,33 @@ public final class ScriptedStrategy implements Strategy {
         // "tap back" is the back action itself, not a search for a control whose words are "back": his Library
         // screen has no such control, so the search ended in a tap with an empty target, three times.
         if (s.kind == Step.Kind.TAP && isBackStep(s.text)) {
-            if (map != null && map.nodes().size() <= 1) {
+            if (backLine != step) {
+                backLine = step;
+                backPresses = 0;
+                backWas = now == null ? "" : now.fingerprint();
+            }
+            if (backPresses > 0) {
+                // The press has already been made. Judge it on this read: a back that worked is the step done,
+                // whether or not the change detector noticed. Pressing three times walked his app from Low Mood
+                // into Talk, which is a navigation the sheet never asked for.
+                boolean moved = now != null && !now.fingerprint().equals(backWas);
+                if (moved || backPresses >= 2) {
+                    Log.add("script: step " + Steps.actionAt(script, step) + " (\"" + s.raw + "\"): back "
+                            + (moved ? "moved the app, so the step is done" : "was pressed twice and the screen "
+                            + "still reads the same, so the step is counted done and the checks decide"));
+                    markLine(step);
+                    stepsDone++;
+                    step++;
+                    attempts = 0;
+                    scrolls = 0;
+                    sweep = 0;
+                    retried = false;
+                    backLine = -1;
+                    backPresses = 0;
+                    return null;
+                }
+            }
+            if (map != null && map.nodes().size() <= 1 && backPresses == 0) {
                 Log.add("script: step " + Steps.actionAt(script, step) + " (\"" + s.raw + "\"): this is the "
                         + "first screen of the run, so there is nothing to go back to and the step has nothing "
                         + "to do");
@@ -478,10 +506,14 @@ public final class ScriptedStrategy implements Strategy {
                 attempts = 0;
                 scrolls = 0;
                 sweep = 0;
+                backLine = -1;
+                backPresses = 0;
                 return null;
             }
+            backPresses++;
             Log.add("script: step " + Steps.actionAt(script, step) + " (\"" + s.raw + "\") is the back "
-                    + "action, so Mira presses back instead of looking for a control named \"back\"");
+                    + "action, so Mira presses back" + (backPresses == 1 ? "" : " once more")
+                    + " instead of looking for a control named \"back\"");
             AppMap.Action back = new AppMap.Action("back", -1, "back", "going back a screen");
             pending = back;
             return back;
@@ -1817,6 +1849,12 @@ public final class ScriptedStrategy implements Strategy {
     private int lookSame = 0;
     /** True when a step's own search already covered the screen, so the ordinary look is not repeated. */
     private boolean searchedFully = false;
+    /** The step a back press belongs to, how many presses it has made, and the screen it started from. */
+    private int backLine = -1;
+    private int backPresses = 0;
+    private String backWas = "";
+    /** How many blocking failures have landed on the screen that is still in front. */
+    private int blockedOnScreen = 0;
 
     /** The most swipes one reading takes, so a screen that keeps growing cannot eat the run's time. */
     private static final int SWIPE_CAP = 10;
@@ -1893,10 +1931,13 @@ public final class ScriptedStrategy implements Strategy {
         int action = Steps.actionAt(script, step);
         String screen = now == null ? "" : now.title();
         failures.add(new Failure(step, action, words, why, screen));
-        if (blocking && blockedStep == 0) {
+        if (blocking) {
+            String on = now == null ? "" : now.fingerprint();
+            if (on.length() > 0 && on.equals(blockedFingerprint)) blockedOnScreen++;
+            else blockedOnScreen = 1;
             blockedStep = action;
             blockedWords = words;
-            blockedFingerprint = now == null ? "" : now.fingerprint();
+            blockedFingerprint = on;
         }
         if (failedStep.length() == 0) {
             failedStep = words;

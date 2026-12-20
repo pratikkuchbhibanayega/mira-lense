@@ -404,8 +404,12 @@ public final class AuditTests {
             return true;
         }
 
+        /** True when the app's own back returns to a screen that reads the same, so no change is detectable. */
+        boolean backDoesNothing = false;
+
         public boolean back() {
             backs++;
+            if (backDoesNothing) return true;
             if (backLeavesApp) {
                 pkg = "com.other.app";
                 return true;
@@ -683,6 +687,8 @@ public final class AuditTests {
         reorderedPacksTests();
         commaNameTests();
         oneWayMatchTests();
+        backOnceTests();
+        failureDoesNotAbortTests();
         stopDuringSweepTests();
         wholeScreenLoopTests();
         changedNothingTests();
@@ -1265,26 +1271,27 @@ public final class AuditTests {
         three.go("Home", "Continue without code", "Code");
         three.go("Code", "Enter code", "Done");
         three.screen("Done", text(1, "You have Wysa Premium", 150));
-        ScriptedStrategy s3 = new ScriptedStrategy(null,
-                Script.parse("tap A Button That Is Not There; tap Continue without code; tap Enter code"),
-                "Wysa");
+        // His 19:01 run: one failed step, then two steps that worked. One failure decides nothing; it takes two
+        // in a row on the same unchanged screen before the rest are marked not reached.
+        String cascadeScript = "tap A Button That Is Not There; tap Another One That Is Not There; "
+                + "tap Continue without code";
+        ScriptedStrategy s3 = new ScriptedStrategy(null, Script.parse(cascadeScript), "Wysa");
         Tester t3 = tester(three, s3);
         t3.run();
-        ok("cascade: one failure on an unchanged screen is one failure", s3.failedCount() == 1,
+        ok("cascade: two failures on an unchanged screen are two failures", s3.failedCount() == 2,
                 "failed=" + s3.failedCount() + " done=" + s3.stepsDone + " end=" + t3.endKind);
-        ok("cascade: the steps after it are not reached, not failed", s3.notReached() == 2,
+        ok("cascade: the steps after them are not reached, not failed", s3.notReached() == 1,
                 "notReached=" + s3.notReached() + " / " + t3.endReason);
         ok("cascade: the run still ends as finished with failures, not done",
                 "script_failures".equals(t3.endKind), t3.endKind + " / " + t3.endReason);
-        String threeMd = MapReport.build(t3, "Wysa", true,
-                Script.parse("tap A Button That Is Not There; tap Continue without code; tap Enter code"));
-        ok("cascade: the report counts one failure and two not reached",
-                threeMd.contains("Result: 0 of 3 steps passed, 1 failed, 2 not reached"),
+        String threeMd = MapReport.build(t3, "Wysa", true, Script.parse(cascadeScript));
+        ok("cascade: the report counts two failures and one not reached",
+                threeMd.contains("Result: 0 of 3 steps passed, 2 failed, 1 not reached"),
                 threeMd.split("\n")[3]);
-        ok("cascade: the unreached steps say so instead of showing as failures",
-                threeMd.contains("(not reached)") && !threeMd.contains("2. \u2717"), threeMd);
+        ok("cascade: the unreached step says so instead of showing as a failure",
+                threeMd.contains("(not reached)") && !threeMd.contains("3. \u2717"), threeMd);
         ok("cascade: the report names the step the run could not get past",
-                threeMd.contains("could not get past step 1"), threeMd);
+                threeMd.contains("could not get past step"), threeMd);
 
         // 2. the picture is the fallback, and only the fallback
         FakeApp drawn = new FakeApp().screen("Home", text(1, "Did you get access through an employer?", 150));
@@ -3228,6 +3235,54 @@ public final class AuditTests {
         ok("tap: a target that matches nothing fails and never taps", none.taps == 0 && s4.failedCount() == 1
                         && s4.failures.get(0).reason.contains("zzz"),
                 "taps=" + none.taps + " failures=" + s4.failedCount() + " log=" + Log.text());
+    }
+
+    /**
+     * His run at 18:59: one "tap back" pressed back three times, because the app's own back was not registered as
+     * a screen change, and the third press walked him from Library into Talk.
+     */
+    static void backOnceTests() throws Exception {
+        Log.clear();
+        FakeApp app = new FakeApp().screen("Home", text(1, "Your feed", 120), el(2, "Open", true, false, "", 300));
+        app.screen("Library", text(1, "Library", 120));
+        app.go("Home", "Open", "Library");
+        app.backDoesNothing = true;      // back returns to a screen that reads exactly the same
+        ScriptedStrategy s = new ScriptedStrategy(null, Script.parse("tap open; tap back; expect library"),
+                "Example");
+        Tester t = tester(app, s);
+        t.run();
+        ok("back: it is pressed twice at most, never three times", app.backs <= 2, "backs=" + app.backs);
+        ok("back: the step is judged on the re-read and counted done",
+                s.failures.isEmpty() && Log.text().contains("counted done"),
+                "failures=" + s.failures.size() + " log=" + Log.text());
+    }
+
+    /**
+     * His run at 19:01: step 3 failed, steps 4 and 5 then both worked, and the old rule marked thirty steps not
+     * reached because the screen had not changed since the failure.
+     */
+    static void failureDoesNotAbortTests() throws Exception {
+        Log.clear();
+        FakeApp app = new FakeApp().screen("Home", text(1, "Your feed", 120), el(2, "Card A", true, false, "", 300));
+        app.screen("A", text(1, "Card A screen", 120));
+        app.go("Home", "Card A", "A");
+        ScriptedStrategy s = new ScriptedStrategy(null,
+                Script.parse("tap nothing like this; tap card a; expect card a screen"), "Example");
+        Tester t = tester(app, s);
+        t.run();
+        ok("failure: one failed step does not end the run", s.failedCount() == 1 && "A".equals(app.current),
+                "failed=" + s.failedCount() + " at=" + app.current + " log=" + Log.text());
+        ok("failure: the steps after it are not marked not reached",
+                !Log.text().contains("marked not reached"), Log.text());
+
+        Log.clear();
+        FakeApp stuck = new FakeApp().screen("Home", text(1, "Your feed", 120));
+        ScriptedStrategy s2 = new ScriptedStrategy(null,
+                Script.parse("tap nothing like this; tap also nothing; tap a third nothing"), "Example");
+        Tester t2 = tester(stuck, s2);
+        t2.run();
+        ok("failure: two in a row on the same screen do mark the rest not reached",
+                Log.text().contains("marked not reached"), Log.text());
     }
 
     /** His rule from 3:32 PM: Stop has to stop, inside a second, and the log must survive it. */
