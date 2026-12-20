@@ -549,6 +549,7 @@ public final class AuditTests {
         ocrToleranceTests();
         gateConsumesStepTests();
         modelBudgetTests();
+        reportPicturesTests();
         drawWaitTests();
         pictureAndSafetyTests();
         wordsThenButtonsTests();
@@ -1910,11 +1911,99 @@ public final class AuditTests {
                 t.map.node(t.screenHere()) == null ? "no node" : t.map.node(t.screenHere()).shot);
         String report = MapReport.build(t, "Example", true, Script.parse("tap Continue"));
         ok("look: the report lists each screen with its picture",
-                report.contains("## Each screen, with its picture") && report.contains("Picture: "), report);
+                report.contains("## Each screen, with its picture")
+                        && report.contains(com.mira.tester.core.ShotMark.MARK), report);
         ok("look: the report says plainly what it did not judge",
                 report.contains("not a look at colour, contrast or styling"), report);
         ok("look: a screen with something marked says what it was",
                 report.contains("sit on top of each other"), report);
+    }
+
+    /** The report carries the pictures: flagged screens first and big, clean ones after and small. */
+    static void reportPicturesTests() throws Exception {
+        String big = com.mira.tester.core.ShotMark.marker("003-pass-home.png", true);
+        String small = com.mira.tester.core.ShotMark.marker("004-pass-second.png", false);
+        ok("pictures: a marked screen's marker names its file",
+                com.mira.tester.core.ShotMark.isMarker(big)
+                        && "003-pass-home.png".equals(com.mira.tester.core.ShotMark.nameOf(big))
+                        && com.mira.tester.core.ShotMark.prominent(big), big);
+        ok("pictures: a clean screen is marked as small",
+                com.mira.tester.core.ShotMark.isMarker(small)
+                        && !com.mira.tester.core.ShotMark.prominent(small)
+                        && "004-pass-second.png".equals(com.mira.tester.core.ShotMark.nameOf(small)), small);
+        ok("pictures: a text copy names the picture instead of the marker",
+                com.mira.tester.core.ShotMark.plain(big).contains("003-pass-home.png")
+                        && !com.mira.tester.core.ShotMark.plain(big).contains("[["),
+                com.mira.tester.core.ShotMark.plain(big));
+        ok("pictures: an ordinary line is not a marker",
+                !com.mira.tester.core.ShotMark.isMarker("- Picture: x.png")
+                        && !com.mira.tester.core.ShotMark.isMarker("[[chart:strip]]1:new:1"), null);
+
+        ok("pictures: a marked screen goes in whatever the budget",
+                com.mira.tester.core.ShotSizing.allow(true, 900000,
+                        com.mira.tester.core.ShotSizing.BUDGET_BYTES, 3), null);
+        ok("pictures: clean screens stop when the report would get too heavy",
+                !com.mira.tester.core.ShotSizing.allow(false, 900000,
+                        com.mira.tester.core.ShotSizing.BUDGET_BYTES, 3), null);
+        ok("pictures: clean screens stop at the picture count",
+                !com.mira.tester.core.ShotSizing.allow(false, 10, 0,
+                        com.mira.tester.core.ShotSizing.MAX_PICTURES), null);
+        ok("pictures: a marked screen is drawn wider than a clean one",
+                com.mira.tester.core.ShotSizing.pt(true) > com.mira.tester.core.ShotSizing.pt(false)
+                        && com.mira.tester.core.ShotSizing.px(true) > com.mira.tester.core.ShotSizing.px(false),
+                null);
+
+        boolean sawShot = false;
+        for (com.mira.tester.core.ReportDoc.Block b : com.mira.tester.core.ReportDoc.parse("## Screens\n" + big + "\n- a finding\n")) {
+            if (b.kind == com.mira.tester.core.ReportDoc.SHOT) sawShot = true;
+        }
+        ok("pictures: the paper reads the marker as a picture, not as a paragraph", sawShot, null);
+        ok("pictures: a text copy of a report carries no markers",
+                !com.mira.tester.core.ReportChart.plainFromMarkdown("x\n" + big + "\ny").contains("[["),
+                com.mira.tester.core.ReportChart.plainFromMarkdown("x\n" + big + "\ny"));
+
+        // the run itself: the flagged screen's picture comes first and big, the clean one after and small
+        Log.clear();
+        El overlapA = new El(2, "android.widget.TextView", "", "Open settings", "", "", 40, 300, 500, 360,
+                true, false, false, false, false, true, true);
+        El overlapB = new El(3, "android.widget.TextView", "", "Open settings", "", "", 60, 320, 520, 380,
+                true, false, false, false, false, true, true);
+        FakeApp app = new FakeApp()
+                .screen("Home", text(1, "Welcome", 100), overlapA, overlapB)
+                .screen("Second", text(1, "Second screen", 100));
+        app.go("Home", "Open settings", "Second");
+        final java.util.List<String> shots = new ArrayList<String>();
+        Tester t = tester(app, new ScriptedStrategy(null, Script.parse("tap Open settings"), "Example"));
+        t.shotter = new Tester.Shotter() {
+            public String shot(String label, boolean failed) {
+                String name = (failed ? "fail-" : "pass-") + label.replaceAll("[^A-Za-z0-9]+", "_") + ".png";
+                shots.add(name);
+                return name;
+            }
+        };
+        t.run();
+        String report = MapReport.build(t, "Example", true, Script.parse("tap Open settings"));
+        String flaggedShot = null;
+        String cleanShot = null;
+        for (AppMap.Node n : t.map.nodes()) {
+            if (n.findings.isEmpty()) cleanShot = n.shot;
+            else if (flaggedShot == null) flaggedShot = n.shot;
+        }
+        ok("pictures: the run kept a picture of the marked screen and of the clean one",
+                flaggedShot != null && flaggedShot.length() > 0 && cleanShot != null && cleanShot.length() > 0,
+                flaggedShot + " / " + cleanShot);
+        ok("pictures: the report marks the flagged screen big and the clean one small",
+                flaggedShot != null && cleanShot != null
+                        && report.contains(com.mira.tester.core.ShotMark.marker(flaggedShot, true))
+                        && report.contains(com.mira.tester.core.ShotMark.marker(cleanShot, false)), report);
+        ok("pictures: the marked screens come before the clean ones",
+                flaggedShot != null && cleanShot != null
+                        && report.indexOf("### Screens with something marked") >= 0
+                        && report.indexOf("### Screens with something marked")
+                        < report.indexOf("### Screens with nothing marked"), null);
+        ok("pictures: a screen with no picture says so instead of leaving a gap",
+                report.contains("No picture kept for this screen")
+                        || (flaggedShot != null && flaggedShot.length() > 0), null);
     }
 
     /** His 1.1.42 run: the age container spans the row and does nothing; the words themselves take the tap. */

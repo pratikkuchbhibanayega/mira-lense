@@ -20,6 +20,8 @@ public final class ReportDoc {
     public static final int PARA = 5;
     /** A chart marker line: the numbers behind one chart, drawn by the screen and the PDF. */
     public static final int CHART = 6;
+    /** A picture marker line: one screen's screenshot, named here and drawn by the PDF. */
+    public static final int SHOT = 7;
 
     /** A stretch of text with one weight. */
     public static final class Run {
@@ -81,6 +83,8 @@ public final class ReportDoc {
                 out.add(new Block(TITLE, runs(line.substring(2))));
             } else if (ReportChart.isMarker(t)) {
                 out.add(new Block(CHART, runs(t)));
+            } else if (ShotMark.isMarker(t)) {
+                out.add(new Block(SHOT, runs(t)));
             } else if (t.startsWith("- ") || t.startsWith("* ")) {
                 out.add(new Block(BULLET, runs(t.substring(2))));
             } else {

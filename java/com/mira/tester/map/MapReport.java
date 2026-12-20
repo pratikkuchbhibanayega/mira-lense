@@ -689,27 +689,43 @@ public final class MapReport {
     static String screens(Tester t) {
         StringBuilder b = new StringBuilder();
         if (t.map.nodes().isEmpty()) return "";
+        java.util.List<AppMap.Node> flagged = new java.util.ArrayList<AppMap.Node>();
+        java.util.List<AppMap.Node> clean = new java.util.ArrayList<AppMap.Node>();
+        for (AppMap.Node n : t.map.nodes()) (n.findings.isEmpty() ? clean : flagged).add(n);
         b.append("## Each screen, with its picture\n");
-        b.append("What is marked here is measured: the element tree, where things sit, and the words a picture of "
-                + "the screen carries. It is not a look at colour, contrast or styling - those need pixels and a "
-                + "different kind of check, so nothing here claims them.\n\n");
-        int flagged = 0;
-        for (AppMap.Node n : t.map.nodes()) {
-            boolean has = !n.findings.isEmpty();
-            if (has) flagged++;
-            b.append("### ").append(n.name()).append("\n");
-            b.append(n.shot == null || n.shot.length() == 0 ? "- No picture kept for this screen.\n"
-                    : "- Picture: " + n.shot + "\n");
-            if (!has) {
-                b.append("- Nothing measured as wrong on this screen.\n\n");
-                continue;
+        b.append("Every screen the run reached is here, with the picture it took of it. What is marked is "
+                + "measured: the element tree, where things sit, and the words a picture of the screen carries. It is "
+                + "not a look at colour, contrast or styling - those need pixels and a different kind of check, so "
+                + "nothing here claims them.\n\n");
+        if (!flagged.isEmpty()) {
+            b.append("### Screens with something marked\n");
+            b.append("These are the findings, in the order the run met them.\n\n");
+            for (AppMap.Node n : flagged) {
+                b.append("#### ").append(n.name()).append('\n');
+                b.append(picture(n, true)).append('\n');
+                for (String line : n.findings) b.append("- ").append(line).append('\n');
+                b.append('\n');
             }
-            for (String line : n.findings) b.append("- ").append(line).append('\n');
-            b.append('\n');
         }
-        b.append(flagged).append(flagged == 1 ? " screen has something marked on it" : " screens have something "
-                + "marked on them").append(" of ").append(t.map.nodes().size()).append(".\n\n");
+        if (!clean.isEmpty()) {
+            b.append("### Screens with nothing marked\n");
+            b.append("Shown smaller: they are the record of what the run passed through, not findings.\n\n");
+            for (AppMap.Node n : clean) {
+                b.append("#### ").append(n.name()).append('\n');
+                b.append(picture(n, false)).append('\n');
+                b.append("- Nothing measured as wrong on this screen.\n\n");
+            }
+        }
+        b.append(flagged.size()).append(flagged.size() == 1 ? " screen has something marked on it"
+                : " screens have something marked on them").append(" of ").append(t.map.nodes().size())
+                .append(".\n\n");
         return b.toString();
+    }
+
+    /** One screen's picture as the report carries it: a marker the paper draws and the screen names. */
+    private static String picture(AppMap.Node n, boolean prominent) {
+        if (n.shot == null || n.shot.length() == 0) return "- No picture kept for this screen.";
+        return com.mira.tester.core.ShotMark.marker(n.shot, prominent);
     }
 
     /**

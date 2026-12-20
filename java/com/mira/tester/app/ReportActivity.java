@@ -347,10 +347,22 @@ public class ReportActivity extends Activity {
 
     // ---------- export ----------
 
+    /** Where this report's pictures are: the folder named after the report, so the paper can draw them. */
+    /** A file size in the words a person uses: 240 KB, 3.4 MB. */
+    static String mb(long bytes) {
+        if (bytes < 1024 * 1024) return Math.max(1, Math.round(bytes / 1024f)) + " KB";
+        return String.format(java.util.Locale.US, "%.1f MB", bytes / (1024f * 1024f));
+    }
+
+    private File shotsDir() {
+        return com.mira.tester.app.Shots.dirFor(this, fileName);
+    }
+
     /** The report as a file, handed to the share sheet whole: a PDF has no message-length limit. */
     private void sharePdf() {
         try {
-            File f = ReportPdf.write(this, body, runRef(), pdfFileName());
+            ReportPdf.useFonts(this);
+            File f = ReportPdf.write(this, body, runRef(), pdfFileName(), shotsDir());
             Uri u = ShareProvider.uriFor(f);
             Intent s = new Intent(Intent.ACTION_SEND);
             s.setType("application/pdf");
@@ -358,6 +370,8 @@ public class ReportActivity extends Activity {
             s.putExtra(Intent.EXTRA_SUBJECT, "Mira QA report");
             s.setClipData(ClipData.newUri(getContentResolver(), "Mira QA report", u));
             s.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            com.mira.tester.core.Log.add("report: the pdf is " + mb(f.length()) + " with "
+                    + ReportPdf.lastPictures + (ReportPdf.lastPictures == 1 ? " picture" : " pictures"));
             startActivity(Intent.createChooser(s, "Share report as PDF"));
         } catch (Exception e) {
             Toast.makeText(this, "Could not build the PDF: " + e.getMessage(), Toast.LENGTH_LONG).show();
@@ -368,7 +382,8 @@ public class ReportActivity extends Activity {
     private void savePdf() {
         try {
             ReportPdf.useFonts(this);
-            pendingPdf = ReportPdf.build(body, runRef());
+            ReportPdf.useFonts(this);
+            pendingPdf = ReportPdf.build(body, runRef(), shotsDir());
         } catch (Exception e) {
             Toast.makeText(this, "Could not build the PDF: " + e.getMessage(), Toast.LENGTH_LONG).show();
             return;
@@ -393,7 +408,11 @@ public class ReportActivity extends Activity {
             os.write(pendingPdf);
             os.flush();
             os.close();
-            Toast.makeText(this, "Saved " + pdfFileName(), Toast.LENGTH_LONG).show();
+            com.mira.tester.core.Log.add("report: the pdf is " + mb(pendingPdf.length) + " with "
+                    + ReportPdf.lastPictures + (ReportPdf.lastPictures == 1 ? " picture" : " pictures"));
+            Toast.makeText(this, "Saved " + pdfFileName() + " (" + mb(pendingPdf.length) + ", "
+                    + ReportPdf.lastPictures + (ReportPdf.lastPictures == 1 ? " picture" : " pictures") + ")",
+                    Toast.LENGTH_LONG).show();
         } catch (Exception e) {
             Toast.makeText(this, "Could not save the PDF: " + e.getMessage(), Toast.LENGTH_LONG).show();
         }
@@ -474,6 +493,10 @@ public class ReportActivity extends Activity {
                 out.append("\n");
             } else if (line.startsWith("### ")) {
                 append(out, "\n" + line.substring(4), 1.08f, true, UiKit.TEXT);
+                out.append("\n");
+            } else if (com.mira.tester.core.ShotMark.isMarker(line.trim())) {
+                append(out, "\u25A3  Picture: " + com.mira.tester.core.ShotMark.nameOf(line.trim()),
+                        0.9f, false, UiKit.TEXT3);
                 out.append("\n");
             } else if (line.trim().equals("---")) {
                 append(out, "──────────────", 0.85f, false, UiKit.HAIR);

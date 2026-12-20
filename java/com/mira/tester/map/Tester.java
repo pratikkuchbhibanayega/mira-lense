@@ -337,9 +337,64 @@ public final class Tester {
         }
     }
 
+    /** Screens already looked at, so a screen met twice is neither looked at nor photographed twice. */
+    private final java.util.Set<String> looked = new java.util.HashSet<String>();
+
+    /**
+     * A screen Mira has not seen before: what looks wrong on it, and its picture.
+     *
+     * Called wherever a screen is first met, not only from the walk. A scripted run reads the screen to check
+     * whether a tap landed, and that read is often the first sight of the next screen; when only the walk took
+     * pictures, half the flow's screens arrived at the report with "no picture kept for this screen". One rule,
+     * one place: the same screen is never looked at or photographed twice, a screen that is only the last one
+     * moving gets no picture of its own, and nothing outside the app under test is ever photographed.
+     */
+    private void lookAt(AppMap.Node node, Snapshot now, boolean sameAsLast) {
+        if (node == null || now == null || !looked.add(node.fingerprint)) return;
+        if (sameAsLast) {
+            Log.add("read: \"" + node.name() + "\" is the same screen as the last read, moving on its own, "
+                    + "so no new picture and no new look");
+            node.shot = previousShot;
+            return;
+        }
+        lastScreenSafe = now.pkg != null && now.pkg.equals(targetPkg);
+        if (!lastScreenSafe) {
+            Log.add("read: \"" + node.name() + "\" is not \"" + shortName() + "\", so no picture and no look");
+            return;
+        }
+        // what looks wrong on it, measured from the tree and the picture's words, one line each
+        java.util.List<String> found = Look.findings(now, pictureLines(now));
+        int freshLines = 0;
+        for (String line : found) {
+            if (!said.add(line)) continue;             // one line per distinct problem, ever
+            node.findings.add(line);
+            freshLines++;
+            Log.add("look: \"" + node.name() + "\": " + line);
+        }
+        if (freshLines < found.size()) {
+            Log.add("look: \"" + node.name() + "\": " + (found.size() - freshLines)
+                    + " finding(s) already reported on another screen, not repeated");
+        }
+        capture(node.name(), false, true);
+        node.shot = shotNames.isEmpty() ? "" : shotNames.get(shotNames.size() - 1);
+        previousShot = node.shot;
+    }
+
     private void capture(String label, boolean failed) {
+        capture(label, failed, false);
+    }
+
+    /**
+     * A picture of the screen in front.
+     *
+     * {@code freshScreen} is a screen Mira has not seen before: the gap below exists to stop nine pictures of one
+     * screen that animates on its own, and a screen that is new has already been told apart from the last one by
+     * the similarity check, so it is always worth a picture. Without this a flow that moves quickly lost the
+     * pictures of half its screens, and the report could only say "no picture kept for this screen".
+     */
+    private void capture(String label, boolean failed, boolean freshScreen) {
         if (shotter == null || shotCount >= shotCap) return;
-        if (!failed && System.currentTimeMillis() - lastShotAt < shotMinGapMs) {
+        if (!failed && !freshScreen && System.currentTimeMillis() - lastShotAt < shotMinGapMs) {
             Log.add("shot: not taken for \"" + label + "\" - another picture was taken less than "
                     + shotMinGapMs + " ms ago");
             return;
@@ -478,7 +533,7 @@ public final class Tester {
      * A device log is the only evidence of what ran, and a log that looks like an older build cannot be told
      * from an older build. This line makes the next log say which code is live, instead of leaving it a guess.
      */
-    public static final String BUILD_MARKER = "gate=value-only place=anchor expect=picture+ocr edge=clamped look=quiet age=consume-past-checks wait=still model=budget";
+    public static final String BUILD_MARKER = "gate=value-only place=anchor expect=picture+ocr edge=clamped look=quiet age=consume-past-checks wait=still model=budget report=pictures sheet=clear";
 
     public void run(boolean fresh) {
         startedAt = System.currentTimeMillis();
@@ -627,29 +682,7 @@ public final class Tester {
                 lastScreen = now;
                 AppMap.Node node = map.observe(now);
                 if (node.gated != null && node.gated.length() > 0) lastScreenSafe = false;
-                if (map.nodes().size() > before && sameAsLast) {
-                    Log.add("read: \"" + node.name() + "\" is the same screen as the last read, moving on its own, "
-                            + "so no new picture and no new look");
-                    node.shot = previousShot;
-                } else if (map.nodes().size() > before) {
-                    // A screen Mira has not seen before: what looks wrong on it, measured from the tree and the
-                    // picture's words, one line each. A clean screen says nothing.
-                    java.util.List<String> found = Look.findings(now, pictureLines(now));
-                    int freshLines = 0;
-                    for (String line : found) {
-                        if (!said.add(line)) continue;             // one line per distinct problem, ever
-                        node.findings.add(line);
-                        freshLines++;
-                        Log.add("look: \"" + node.name() + "\": " + line);
-                    }
-                    if (freshLines < found.size()) {
-                        Log.add("look: \"" + node.name() + "\": " + (found.size() - freshLines)
-                                + " finding(s) already reported on another screen, not repeated");
-                    }
-                    capture(node.name(), false);
-                    node.shot = shotNames.isEmpty() ? "" : shotNames.get(shotNames.size() - 1);
-                    previousShot = node.shot;
-                }
+                if (map.nodes().size() > before) lookAt(node, now, sameAsLast);
                 markOneWay(node);
                 here = node.fingerprint;
                 if (isLegal(now)) {
@@ -823,6 +856,7 @@ public final class Tester {
             Snapshot next = ui.read();
             addEls(all, have, next);
             AppMap.Node seen = map.observe(next);
+        lookAt(seen, next, false);
             for (AppMap.Action a : seen.actions.values()) {
                 String region = seen.regions.get(a.key);
                 map.addAction(node, a, region);                // found, capped by region, counted if it does not fit
@@ -1045,6 +1079,7 @@ public final class Tester {
             edge.outcome = "moved";
             edge.to = after.fingerprint();
             AppMap.Node dest = map.observe(after);
+        lookAt(dest, after, false);
             // The activity name staying the same is not the screen staying the same: an app whose screens are
             // drawn by a webview keeps one activity the whole way through. So the element set decides, and the
             // log says which kind of change it was instead of calling it unchanged.
@@ -1519,6 +1554,7 @@ public final class Tester {
         edge.to = after.fingerprint();
         story.add(edge);
         AppMap.Node dest = map.observe(after);
+        lookAt(dest, after, false);
         here = dest.fingerprint;
         return true;
     }
@@ -1576,6 +1612,7 @@ public final class Tester {
             return;
         }
         AppMap.Node landed = map.observe(now);
+        lookAt(landed, now, false);
         here = landed.fingerprint;
         if (left != null && landed.fingerprint.equals(left.fingerprint)) {
             Log.add("relaunched: back on \"" + landed.name() + "\"");

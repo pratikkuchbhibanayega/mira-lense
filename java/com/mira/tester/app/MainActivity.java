@@ -48,6 +48,8 @@ public class MainActivity extends Activity {
     /** The imported test-case sheet: its link box and the one line that says what was imported. */
     private EditText caseLink;
     private TextView casesInfo;
+    /** Shown only once a sheet is imported: there is nothing to clear before that. */
+    private Button clearCases;
     /** How many steps the chosen mode actually has, right where the sheet's count lives. */
     private TextView stepsInfo;
     /** The last import failure, kept until an import succeeds: a repaint must never wipe the reason away. */
@@ -371,6 +373,50 @@ public class MainActivity extends Activity {
         }
     }
 
+    /**
+     * Clearing an imported sheet. A sheet stays until it is replaced, and "more test cases are coming up", so
+     * there has to be a way to take one off the phone without reinstalling the app. It clears the imported sheet
+     * and where it came from, and nothing else: the steps typed in the box above are his own words, and the saved
+     * reports are evidence of runs, so neither is touched.
+     */
+    private void confirmClearCases() {
+        final java.util.List<com.mira.tester.audit.Cases.Case> cases =
+                com.mira.tester.audit.Cases.parse(Store.casesCsv(this));
+        int steps = 0;
+        for (com.mira.tester.audit.Cases.Case c : cases) steps += c.rows.size();
+        String source = Store.casesSource(this);
+        if (cases.isEmpty()) {
+            // nothing imported, but something may still be saved: clear it rather than leave a dead button
+            Store.saveCasesCsv(this, "");
+            Store.saveCasesSource(this, "");
+            casesError = "";
+            if (caseLink != null) caseLink.setText("");
+            refreshCases();
+            Toast.makeText(this, "No sheet to clear", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        new AlertDialog.Builder(this)
+                .setTitle("Clear the imported sheet?")
+                .setMessage(cases.size() + (cases.size() == 1 ? " case" : " cases") + " and " + steps
+                        + (steps == 1 ? " step" : " steps")
+                        + (source == null || source.length() == 0 ? "" : ", imported from " + source)
+                        + ", will be removed from this phone. The steps you typed above are not touched, and "
+                        + "neither are saved reports.")
+                .setPositiveButton("Clear", new DialogInterface.OnClickListener() {
+                    public void onClick(DialogInterface d, int w) {
+                        Store.saveCasesCsv(MainActivity.this, "");
+                        Store.saveCasesSource(MainActivity.this, "");
+                        casesError = "";
+                        if (caseLink != null) caseLink.setText("");
+                        refreshCases();
+                        Toast.makeText(MainActivity.this, "Cleared the imported sheet",
+                                Toast.LENGTH_SHORT).show();
+                    }
+                })
+                .setNegativeButton("Keep", null)
+                .show();
+    }
+
     private void confirmDelete(final String name) {
         new AlertDialog.Builder(this)
                 .setTitle("Delete this report?")
@@ -516,6 +562,9 @@ public class MainActivity extends Activity {
 
     private void refreshCases() {
         if (casesInfo == null) return;
+        if (clearCases != null) {
+            clearCases.setVisibility(Store.casesCsv(this).length() == 0 ? View.GONE : View.VISIBLE);
+        }
         if (casesError.length() > 0) {
             // The reason stays on screen until an import works. A repaint that replaced it with "No sheet
             // imported yet" is how a 403 left him at 0 steps with nothing saying why.
@@ -527,6 +576,7 @@ public class MainActivity extends Activity {
         if (csv.length() == 0) {
             casesInfo.setText("No sheet imported yet.");
             casesInfo.setTextColor(UiKit.TEXT3);
+            refreshSteps();
             return;
         }
         java.util.List<com.mira.tester.audit.Cases.Case> cases = com.mira.tester.audit.Cases.parse(csv);
@@ -681,6 +731,17 @@ public class MainActivity extends Activity {
                 LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
         flp.leftMargin = UiKit.dp(this, UiKit.S2);
         importRow.addView(fetchLink, flp);
+        clearCases = UiKit.small(this, "Clear", UiKit.OUTLINE);
+        clearCases.setOnClickListener(new View.OnClickListener() {
+            public void onClick(View v) {
+                confirmClearCases();
+            }
+        });
+        LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        clp.leftMargin = UiKit.dp(this, UiKit.S2);
+        importRow.addView(clearCases, clp);
+        clearCases.setVisibility(Store.casesCsv(this).length() == 0 ? View.GONE : View.VISIBLE);
         scriptBox.addView(importRow);
         caseLink = UiKit.field(this, "", 1, false, false);
         caseLink.setHint("or paste a published sheet link");

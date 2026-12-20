@@ -208,6 +208,8 @@ public final class ReportChart {
             if (isMarker(line)) {
                 ReportChart d = decode(line);
                 b.append(d == null ? "The chart could not be read." : d.plainLines(kindOf(line)));
+            } else if (ShotMark.isMarker(line)) {
+                b.append(ShotMark.plain(line));
             } else {
                 b.append(line);
             }

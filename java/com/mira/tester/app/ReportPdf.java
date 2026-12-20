@@ -1,8 +1,11 @@
 package com.mira.tester.app;
 
 import android.content.Context;
+import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
 import android.graphics.Canvas;
 import android.graphics.Paint;
+import android.graphics.Rect;
 import android.graphics.RectF;
 import android.graphics.Typeface;
 import android.graphics.pdf.PdfDocument;
@@ -10,6 +13,8 @@ import android.graphics.pdf.PdfDocument;
 import com.mira.tester.core.Brand;
 import com.mira.tester.core.ReportChart;
 import com.mira.tester.core.ReportDoc;
+import com.mira.tester.core.ShotMark;
+import com.mira.tester.core.ShotSizing;
 
 import java.io.ByteArrayOutputStream;
 import java.io.File;
@@ -93,6 +98,28 @@ public final class ReportPdf {
         /** Set on a line that holds a chart: the kind, and the numbers behind it. */
         String chart;
         ReportChart chartData;
+        /** Set on a line that holds a picture: the file, how big it is drawn, and whether it is a marked screen. */
+        String image;
+        boolean prominent;
+        float imgW;
+        float imgH;
+    }
+
+    /** Where this report's pictures live. Set before building, because the report names them and the paper draws them. */
+    private static File SHOTS;
+
+    /** How many pictures the last built PDF carries, and how big it came out: logged, so a heavy report is seen. */
+    public static int lastPictures;
+    public static int lastBytes;
+
+    public static void setShotsDir(File dir) {
+        SHOTS = dir;
+    }
+
+    private static File picture(String name) {
+        if (SHOTS == null || name == null || name.length() == 0) return null;
+        File f = new File(SHOTS, name);
+        return f.exists() ? f : null;
     }
 
     private static final Map<String, Paint> PAINTS = new HashMap<String, Paint>();
@@ -111,6 +138,13 @@ public final class ReportPdf {
 
     /** The finished PDF, whole, in memory. */
     public static byte[] build(String markdown, String ref) throws Exception {
+        return build(markdown, ref, SHOTS);
+    }
+
+    public static byte[] build(String markdown, String ref, File shotsDir) throws Exception {
+        File before = SHOTS;
+        if (shotsDir != null) SHOTS = shotsDir;
+        lastPictures = 0;
         List<Line> lines = layout(markdown, ref);
         List<List<Line>> pages = paginate(lines);
         int score = scoreOf(markdown);
@@ -124,19 +158,72 @@ public final class ReportPdf {
         }
         doc.writeTo(out);
         doc.close();
+        SHOTS = before;
+        lastBytes = out.size();
         return out.toByteArray();
     }
 
     /** Writes the PDF into the app's cache and returns the file, ready to be handed to a share sheet. */
     public static File write(Context c, String markdown, String ref, String fileName) throws Exception {
+        return write(c, markdown, ref, fileName, SHOTS);
+    }
+
+    public static File write(Context c, String markdown, String ref, String fileName, File shotsDir)
+            throws Exception {
         useFonts(c);
         File dir = new File(c.getCacheDir(), "share");
         if (!dir.exists()) dir.mkdirs();
         File f = new File(dir, fileName);
         FileOutputStream os = new FileOutputStream(f);
-        os.write(build(markdown, ref));
+        os.write(build(markdown, ref, shotsDir));
         os.close();
         return f;
+    }
+
+    /** A picture's own width and height, read without loading its pixels. */
+    private static int[] bounds(File f) {
+        try {
+            BitmapFactory.Options o = new BitmapFactory.Options();
+            o.inJustDecodeBounds = true;
+            BitmapFactory.decodeFile(f.getAbsolutePath(), o);
+            return new int[]{o.outWidth, o.outHeight};
+        } catch (Throwable t) {
+            return new int[]{0, 0};
+        }
+    }
+
+    /**
+     * A picture ready to draw: decoded at about twice its printed width, so it stays sharp on a retina screen
+     * without carrying the full phone screenshot, and flattened onto white so the paper holds a small image
+     * instead of a large one with an alpha channel.
+     */
+    private static Bitmap load(String name, float printedWidth) {
+        File f = picture(name);
+        if (f == null) return null;
+        try {
+            BitmapFactory.Options o = new BitmapFactory.Options();
+            o.inJustDecodeBounds = true;
+            BitmapFactory.decodeFile(f.getAbsolutePath(), o);
+            int want = (int) Math.max(120, printedWidth * 2);
+            int sample = 1;
+            while (o.outWidth / (sample * 2) >= want) sample *= 2;
+            BitmapFactory.Options d = new BitmapFactory.Options();
+            d.inSampleSize = sample;
+            d.inPreferredConfig = Bitmap.Config.ARGB_8888;
+            Bitmap src = BitmapFactory.decodeFile(f.getAbsolutePath(), d);
+            if (src == null) return null;
+            int w = Math.min(want, src.getWidth());
+            int h = Math.max(1, Math.round(src.getHeight() * (w / (float) src.getWidth())));
+            Bitmap flat = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888);
+            Canvas cc = new Canvas(flat);
+            cc.drawColor(WHITE);
+            cc.drawBitmap(src, null, new Rect(0, 0, w, h), new Paint(Paint.FILTER_BITMAP_FLAG));
+            if (src != flat) src.recycle();
+            flat.setHasAlpha(false);
+            return flat;
+        } catch (Throwable t) {
+            return null;
+        }
     }
 
     private static float contentWidth() {
@@ -147,7 +234,55 @@ public final class ReportPdf {
         List<Line> out = new ArrayList<Line>();
         List<ReportDoc.Block> blocks = ReportDoc.parse(markdown);
         boolean refPending = ref != null && ref.trim().length() > 0;
+        int pictures = 0;
+        long pictureBytes = 0;
         for (ReportDoc.Block b : blocks) {
+            if (b.kind == ReportDoc.SHOT) {
+                String name = ShotMark.nameOf(b.text());
+                boolean big = ShotMark.prominent(b.text());
+                File f = picture(name);
+                long size = f == null ? 0 : f.length();
+                if (f == null) {
+                    // the picture is named but not on this phone: say which one, never a blank space
+                    Line l = newLine(0, 15.5f, 5, false, MUTED);
+                    l.words.add(new Word("Picture " + name + " is named in this report but not on this phone.",
+                            false, 9.5f));
+                    out.add(l);
+                    continue;
+                }
+                if (!ShotSizing.allow(big, size, pictureBytes, pictures)) {
+                    Line l = newLine(0, 15.5f, 5, false, MUTED);
+                    l.words.add(new Word("Picture " + name + " " + ShotSizing.whyNot(big, size, pictureBytes,
+                            pictures) + ".", false, 9.5f));
+                    out.add(l);
+                    continue;
+                }
+                int[] wh = bounds(f);
+                if (wh[0] <= 0 || wh[1] <= 0) {
+                    Line l = newLine(0, 15.5f, 5, false, MUTED);
+                    l.words.add(new Word("Picture " + name + " could not be read.", false, 9.5f));
+                    out.add(l);
+                    continue;
+                }
+                float w = Math.min(ShotSizing.pt(big), contentWidth());
+                float h = w * (wh[1] / (float) wh[0]);
+                float room = PAGE_H - TOP - BOTTOM - 34;      // the caption and the gap under it
+                if (h > room) {
+                    h = room;
+                    w = h * (wh[0] / (float) wh[1]);
+                }
+                Line l = new Line();
+                l.image = name;
+                l.prominent = big;
+                l.imgW = w;
+                l.imgH = h;
+                l.height = h + 24;
+                l.spaceBefore = big ? 10 : 6;
+                out.add(l);
+                pictures++;
+                pictureBytes += size;
+                continue;
+            }
             if (b.kind == ReportDoc.RULE) {
                 Line l = new Line();
                 l.rule = true;
@@ -263,6 +398,7 @@ public final class ReportPdf {
             l.words.add(new Word("The report is empty.", false, 10.5f));
             out.add(l);
         }
+        lastPictures = pictures;
         return out;
     }
 
@@ -369,6 +505,32 @@ public final class ReportPdf {
             if (i > 0) y += l.spaceBefore;
             if (l.rule) {
                 c.drawLine(LEFT, y + 6, PAGE_W - RIGHT, y + 6, hair);
+                y += l.height;
+                continue;
+            }
+            if (l.image != null) {
+                Bitmap bm = load(l.image, l.imgW);
+                if (bm != null) {
+                    RectF card = new RectF(LEFT, y + 2, LEFT + l.imgW, y + 2 + l.imgH);
+                    Paint bg = new Paint(Paint.ANTI_ALIAS_FLAG);
+                    bg.setColor(WHITE);
+                    c.drawRect(card, bg);
+                    c.drawBitmap(bm, null, card, new Paint(Paint.FILTER_BITMAP_FLAG));
+                    bm.recycle();
+                    Paint edge = new Paint(Paint.ANTI_ALIAS_FLAG);
+                    edge.setColor(HAIR);
+                    edge.setStyle(Paint.Style.STROKE);
+                    edge.setStrokeWidth(0.8f);
+                    c.drawRect(card, edge);
+                } else {
+                    Paint p = paintFor(9.5f, false);
+                    p.setColor(MUTED);
+                    c.drawText("Picture " + l.image + " could not be read.", LEFT, y + 16, p);
+                }
+                Paint cap = paintFor(8.5f, false);
+                cap.setColor(MUTED);
+                c.drawText((l.prominent ? "Marked screen" : "Clean screen") + " \u00b7 " + l.image,
+                        LEFT, y + l.imgH + 15, cap);
                 y += l.height;
                 continue;
             }
