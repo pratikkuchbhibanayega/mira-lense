@@ -554,7 +554,7 @@ public final class Tester {
      * A device log is the only evidence of what ran, and a log that looks like an older build cannot be told
      * from an older build. This line makes the next log say which code is live, instead of leaving it a guess.
      */
-    public static final String BUILD_MARKER = "gate=value-only place=anchor expect=picture+ocr edge=clamped look=quiet age=consume-past-checks wait=still model=budget report=pictures sheet=clear cases=complex expect=forms check=soft script=quiet check=whole-screen swipe=content retry=previous sweep=until-progress stop=live swipe=drag launch=guarded loop=guarded tap=fails swipe=evidence ensure=tab";
+    public static final String BUILD_MARKER = "gate=value-only place=anchor expect=picture+ocr edge=clamped look=quiet age=consume-past-checks wait=still model=budget report=pictures sheet=clear cases=complex expect=forms check=soft script=quiet check=whole-screen swipe=content retry=previous sweep=until-progress stop=live swipe=drag launch=guarded loop=guarded tap=fails swipe=evidence ensure=tab reading=stands";
 
     public void run(boolean fresh) {
         startedAt = System.currentTimeMillis();

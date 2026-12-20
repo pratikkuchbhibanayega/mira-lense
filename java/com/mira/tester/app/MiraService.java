@@ -318,8 +318,36 @@ public class MiraService extends AccessibilityService {
             // A slow drag, not a fling: about a third of the screen over 400 ms, which moves roughly one
             // screenful. A fast swipe throws the list past several cards, and the cards it flew past are the
             // ones his checks then could not find.
-            float from = h * 0.70f;
+            float from = h * 0.64f;
             float to = from - (h / 4f);          // a quarter of the screen: one screenful of a card list
+            android.graphics.Path path = new android.graphics.Path();
+            path.moveTo(x, from);
+            path.lineTo(x, to);
+            android.accessibilityservice.GestureDescription.Builder b =
+                    new android.accessibilityservice.GestureDescription.Builder();
+            b.addStroke(new android.accessibilityservice.GestureDescription.StrokeDescription(path, 0, 400));
+            return dispatchGesture(b.build(), null, null);
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    /**
+     * A swipe down inside the content area, for the walk back to the top of a screen that was read.
+     *
+     * The same band as the reading swipe, mirrored, and for the same reason: a gesture that starts near the
+     * bottom of the display can land on the app's own bar. His run at 17:26 went from a Library screen to Talk
+     * while the reading was being walked back to the top, and that is what dropped a check the reading had
+     * already found.
+     */
+    public boolean swipeDown() {
+        try {
+            int h = screenHeight();
+            int w = getResources().getDisplayMetrics().widthPixels;
+            if (h <= 0 || w <= 0) return false;
+            float x = w / 2f;
+            float from = h * 0.36f;
+            float to = from + (h / 4f);          // the same quarter of the screen, back up the page
             android.graphics.Path path = new android.graphics.Path();
             path.moveTo(x, from);
             path.lineTo(x, to);

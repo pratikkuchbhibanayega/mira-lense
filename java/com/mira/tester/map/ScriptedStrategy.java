@@ -1260,6 +1260,7 @@ public final class ScriptedStrategy implements Strategy {
         String lastText = words(now);
         int swipes = 0;
         int unchanged = 0;
+        int recoveries = 0;
         String why = "";
         long startedAt = System.currentTimeMillis();
         try {
@@ -1297,11 +1298,20 @@ public final class ScriptedStrategy implements Strategy {
                 }
                 if (!identity(s).equals(here)) {
                     boolean restored = restoreTo(here);
+                    if (restored && recoveries < 1) {
+                        // The swipe was wrong, not the screen: go back and carry on reading from what has been
+                        // read already, instead of throwing the reading away over one bad gesture.
+                        recoveries++;
+                        Log.add("expect: the swipe moved the app to \"" + s.title() + "\" instead of scrolling, "
+                                + "so Mira went back to \"" + now.title() + "\" and carried on reading");
+                        continue;
+                    }
+                    keepWhatWasFound(here, seen, checks, "the swipe moved the app to \"" + s.title() + "\"");
                     cannotSweep.add(here);
                     Log.add("expect: the swipe moved the app to another screen (\"" + s.title() + "\") instead of "
                             + "scrolling, so Mira " + (restored ? "went back to \"" + now.title() + "\" and "
                             : "could not get back to \"" + now.title() + "\" and ")
-                            + "will judge the checks on this screen on what is in front of it");
+                            + "judges the checks on this screen on what it had already read");
                     return;
                 }
                 String text = words(s);
@@ -1345,15 +1355,37 @@ public final class ScriptedStrategy implements Strategy {
                         + (why.length() == 0 ? "" : "; " + why) + "), " + seen.length()
                         + " characters, so every check on it is judged on all of it");
             } else if (top != null) {
-                restoreTo(here);
+                boolean back = restoreTo(here);
+                // His run at 17:26: the reading found "Staying in the Present" on its first swipe, then the app
+                // moved to Talk while the reading was walked back to the top, and the finding was thrown away
+                // with the reading - so a check that had been answered correctly failed on a screen it was
+                // never about. What a reading found stands; only what it did not reach is left open.
+                keepWhatWasFound(here, seen, checks, "the app moved to \"" + top.title()
+                        + "\" while Mira read the screen");
+                noteEvidence(checks, now.title(), swipeShots, swipeTexts);
                 cannotSweep.add(here);
-                Log.add("expect: the app moved to \"" + top.title() + "\" while Mira read the screen, so the "
-                        + "reading was dropped and the checks are judged on what is in front");
+                Log.add("expect: the app moved to \"" + top.title() + "\" while Mira read the screen, so Mira "
+                        + (back ? "went back to \"" + now.title() + "\" and " : "")
+                        + "judges the checks on this screen on what it had already read");
             }
         } catch (Exception e) {
             Log.add("expect: the whole screen could not be read (" + (e.getMessage() == null ? e.toString()
                     : e.getMessage()) + "), so the check is judged on what is in front");
         }
+    }
+
+    /**
+     * Keeps what a cut-short reading had already found, for the screen it was read on.
+     *
+     * A reading that reached a card before the app moved has answered that card. Keeping it is not a guess: the
+     * words were on that screen and the check was judged against them.
+     */
+    private void keepWhatWasFound(String here, StringBuilder seen, java.util.List<String> checks, String why) {
+        int held = found(seen.toString(), checks);
+        if (held == 0) return;
+        readings.put(here, seen.toString());
+        Log.add("expect: " + why + ", but the reading had already found " + held + " of " + checks.size()
+                + " checks on this screen, so what it found stands");
     }
 
     /** The checks in a row from here: the ones this screen has to answer. */

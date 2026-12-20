@@ -270,7 +270,10 @@ public final class AndroidAppUi implements AppUi {
             String before = null;
             boolean moved = false;
             for (int i = 0; i < 8; i++) {
-                if (!svc().scrollBackward()) break;
+                // A gesture inside the content area, never a node asked to scroll. The node route took the
+                // first scrollable thing it found, and on his Library screen that was a tab strip: walking the
+                // reading back to the top moved the app to Talk and threw away a check the reading had found.
+                if (!svc().swipeDown()) break;
                 moved = true;
                 sleep(180);
                 String now = read().fingerprint();

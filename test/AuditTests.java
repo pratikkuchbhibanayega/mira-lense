@@ -356,6 +356,12 @@ public final class AuditTests {
 
         public boolean toTop() {
             tops++;
+            if (toTopGoesTo.length() > 0 && screens.containsKey(toTopGoesTo)) {
+                history.push(current);
+                current = toTopGoesTo;
+                toTopGoesTo = "";
+                return true;
+            }
             if (hideBelowOnTop) {
                 for (java.util.Map.Entry<String, List<El>> e : belowFold.entrySet()) {
                     screens.get(e.getKey()).removeAll(e.getValue());
@@ -372,10 +378,15 @@ public final class AuditTests {
 
         /** A screen this app's scroll lands on instead of scrolling, as a bottom bar's tab did on his phone. */
         String scrollGoesTo = "";
+        /** When set, only this swipe number lands on another tab: the one that starts too near the bar. */
+        int scrollGoesAt = -1;
+        /** A return to the top that lands on another tab instead, as his app's did at 17:27:40. */
+        String toTopGoesTo = "";
 
         public boolean scroll() {
             scrolls++;
-            if (scrollGoesTo.length() > 0 && screens.containsKey(scrollGoesTo)) {
+            if (scrollGoesTo.length() > 0 && screens.containsKey(scrollGoesTo)
+                    && (scrollGoesAt < 0 || scrolls == scrollGoesAt)) {
                 history.push(current);          // a tab tap is a navigation, so back can come back
                 current = scrollGoesTo;
                 return true;
@@ -614,6 +625,7 @@ public final class AuditTests {
         sweepUntilFoundTests();
         sweepProgressBoundTests();
         ensureStepTests();
+        readingSurvivesNavigationTests();
         stopDuringSweepTests();
         wholeScreenLoopTests();
         changedNothingTests();
@@ -2919,6 +2931,67 @@ public final class AuditTests {
                 s4.failures.isEmpty() && Log.text().contains("there is no \"self-care\" tab"),
                 "failures=" + s4.failures.size() + " log=" + Log.text());
         ok("ensure: nothing is tapped when the tab is missing", none.taps == 0, "taps=" + none.taps);
+    }
+
+    /**
+     * His run at 17:26: the reading found "Staying in the Present" on its first swipe, then the walk back to the
+     * top took the app to Talk, and the finding went with the reading - so a check that had been answered
+     * correctly failed on a screen it was never about.
+     */
+    static void readingSurvivesNavigationTests() throws Exception {
+        // the walk back to the top lands on another tab
+        Log.clear();
+        FakeApp app = new FakeApp().screen("Home", text(1, "Your feed", 120));
+        app.belowInRounds("Home",
+                new ArrayList<El>(Arrays.asList(text(3, "Staying in the Present", 400))),
+                new ArrayList<El>(Arrays.asList(text(4, "Wrap up your day", 600))));
+        app.screen("Talk", text(1, "Talk", 120), text(2, "A conversation", 300));
+        app.toTopGoesTo = "Talk";
+        ScriptedStrategy s = new ScriptedStrategy(null,
+                Script.parse("expect staying in the present; expect wrap up your day"), "Example");
+        Tester t = tester(app, s);
+        t.run();
+        ok("reading: checks found before the app moved stay found", s.failures.isEmpty(),
+                "failures=" + s.failures.size() + " log=" + Log.text());
+        ok("reading: the log says what the reading had found stands",
+                Log.text().contains("so what it found stands"), Log.text());
+        ok("reading: the run goes back to the screen the checks were about",
+                "Home".equals(app.current), app.current);
+
+        // a check the reading never reached is not answered from the screen the app moved to
+        Log.clear();
+        FakeApp cut = new FakeApp().screen("Home", text(1, "Your feed", 120));
+        cut.belowInRounds("Home",
+                new ArrayList<El>(Arrays.asList(text(3, "Staying in the Present", 400))));
+        cut.screen("Talk", text(1, "Talk", 120), text(2, "A conversation", 300));
+        cut.toTopGoesTo = "Talk";
+        ScriptedStrategy s2 = new ScriptedStrategy(null,
+                Script.parse("expect staying in the present; expect a card that is not there"), "Example");
+        Tester t2 = tester(cut, s2);
+        t2.run();
+        ok("reading: the check it reached still passes", s2.failedCount() == 1,
+                "failed=" + s2.failedCount() + " log=" + Log.text());
+        ok("reading: the check it never reached is judged on the screen it was reading",
+                Log.text().contains("a card that is not there") && "Home".equals(cut.current),
+                "log=" + Log.text() + " screen=" + cut.current);
+
+        // the swipe itself changes the screen: undone, and the reading carries on from what it had
+        Log.clear();
+        FakeApp mid = new FakeApp().screen("Home", text(1, "Your feed", 120));
+        mid.belowInRounds("Home",
+                new ArrayList<El>(Arrays.asList(text(3, "Staying in the Present", 400))),
+                new ArrayList<El>(Arrays.asList(text(4, "Wrap up your day", 600))));
+        mid.screen("Talk", text(1, "Talk", 120), text(2, "A conversation", 300));
+        mid.scrollGoesTo = "Talk";
+        mid.scrollGoesAt = 2;
+        ScriptedStrategy s3 = new ScriptedStrategy(null,
+                Script.parse("expect staying in the present; expect wrap up your day"), "Example");
+        Tester t3 = tester(mid, s3);
+        t3.run();
+        ok("reading: a swipe that changes the screen is undone and the reading carries on",
+                s3.failures.isEmpty() && Log.text().contains("carried on reading"),
+                "failures=" + s3.failures.size() + " log=" + Log.text());
+        ok("reading: the run is still on the screen it was reading", "Home".equals(mid.current), mid.current);
     }
 
     /** His rule from 3:32 PM: Stop has to stop, inside a second, and the log must survive it. */
