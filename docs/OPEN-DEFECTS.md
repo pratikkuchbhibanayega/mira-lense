@@ -3,22 +3,40 @@
 State when this was written: **Lens 1.1.78 (versionCode 84)**, the last shipped build. Lens is parked by
 Pratik ("MiraLense is good for now... will work on Phase 3 later"). No new builds until he asks.
 
-## 1. Sheet row 14 "ensure Home" was still red on 1.1.78
+## 1. Sheet row 14 "ensure Home" is still red, and 1.1.78 did not clear it
 
-The merged-sheet run on 20 Dec wrote two columns (9:16 PM and later), and both mark **row 14, "ensure Home"**,
-as a failure. 1.1.78 made an ensure step unfailable - it passes whether the tab is already selected, whether
-the tap changes nothing, whether the tab is missing, or after two tries - so a red row there is not the ensure
-step's own failure any more.
+Read off the sheet on 21 Dec: the "Merged run" tab now holds three run columns - 20 Dec 9:16 PM (1 failed),
+20 Dec 9:40 PM (1 failed) and 21 Dec 12:10 AM (2 failed). **Row 14, Step "ensure Home", no Expected cell, is
+red in all three.**
+
+That matters because 1.1.78 shipped the change that makes an ensure step unfailable: it passes whether the tab
+is already selected, whether the tap changes nothing, whether the tab is missing, or after two tries. A row
+with no Expected cell has only its step to fail on. So either the ensure rule did not reach this row, or the
+row is not being run as an ensure at all.
+
+Not yet known: whether the 12:10 AM run was on 1.1.78. The sheet column records the label and the run id, not
+the build; the build stamp is in the run's own log line ("run: this build is ..."). He installs a build when he
+chooses to.
 
 Two things it can still be, and the log lines settle which:
 
-1. **The row's Expected cell failed.** A sheet row is red if either its step or its check failed, so an
-   Expected cell that does not hold on the Home feed marks the row red even though the ensure passed. That is a
-   real finding about the app, not a defect in Mira.
-2. **The ensure was not the step that ran.** If the row's Step cell reads something else (a plain "tap Home",
-   or "ensure the Home tab" with a different wording), the ensure rules never applied to it.
+1. **The row is read as a different step.** The sheet's Step cell is "ensure Home", so the ensure rules should
+   apply. If the imported CSV in the app was an older copy of the sheet, the row that ran may not have been
+   this one.
+2. **The ensure is judged and fails.** Then the 1.1.78 rule is not doing what it says, which is a code defect
+   in the ensure path, and the run's log would carry the ensure's own line for that step.
 
-Waiting on: the log lines from that run that mention "home". Nothing else can be concluded without them.
+Waiting on: the log lines from a run that mention "home". Nothing else can be concluded without them.
+
+## 1b. The second red row at 12:10 AM: the greeting has no night variant
+
+Row 17 of the same tab is a check, not a step: Step empty, Expected
+`good morning {name}|good afternoon {name}|good evening {name}`. It passed at 9:16 PM and 9:40 PM and failed at
+12:10 AM.
+
+The likeliest cause is in the sheet, not the app: at midnight the Home feed's greeting is not one of the three
+written alternatives, so the check is right to fail. Adding a night variant to that cell would settle it. This
+is a hypothesis - the screen's words at that moment are in the run's log, not in the column.
 
 ## 2. "Run cases" mode does not write back to the sheet
 
