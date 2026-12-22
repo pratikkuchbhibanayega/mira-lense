@@ -4,17 +4,25 @@
 #   ./build.sh lens   the app tester, com.mira.lens, a separate app that installs alongside it
 set -euo pipefail
 FLAVOR=${1:-chat}
+# The native ABIs this build carries. A phone build is the two phone ABIs; "qa" adds x86_64 so the same file
+# also runs on an emulator. The list is explicit rather than "whatever is in libs/jni", so a directory left
+# behind by a QA build can never change what a production build ships.
+QA=${2:-}
+ABIS="arm64-v8a armeabi-v7a"
+if [ "$QA" = "qa" ]; then ABIS="$ABIS x86_64"; fi
 if [ "$FLAVOR" = "lens" ]; then
   MANIFEST=AndroidManifest-lens.xml
-  APK=mira-lens-1.1.81.apk
-  VCODE=87
-  VNAME=1.1.81
+  APK=mira-lens-1.1.82.apk
+  VCODE=88
+  VNAME=1.1.82
 else
   MANIFEST=AndroidManifest.xml
   APK=mira-v9-7.apk
   VCODE=41
   VNAME=2.1.6
 fi
+# A QA build is its own file, so it can never be mistaken for the production build of the same version.
+if [ "$QA" = "qa" ] && [ "$FLAVOR" = "lens" ]; then APK="${APK%.apk}-qa.apk"; fi
 SDK=${SDK:-/tmp/sdk}
 BT=$SDK/android-14
 PLATFORM=$SDK/android-35/android.jar
@@ -74,11 +82,12 @@ fi
 
 # The native half of the text reader, for both phone ABIs.
 if [ -d "$LIBS/jni" ]; then
-  for abi in "$LIBS"/jni/*/; do
-    [ -d "$abi" ] || continue
-    name=$(basename "$abi")
+  for name in $ABIS; do
+    abi="$LIBS/jni/$name"
+    [ -d "$abi" ] || { echo "   no $name libraries in $LIBS/jni"; continue; }
     mkdir -p "$OUT/lib/$name"
-    cp "$abi"*.so "$OUT/lib/$name/" 2>/dev/null || true
+    cp "$abi"/*.so "$OUT/lib/$name/" 2>/dev/null || true
+    echo "   $name: $(ls "$abi"/*.so 2>/dev/null | wc -l) library(ies)"
   done
   ( cd "$OUT" && zip -q -r unsigned.apk lib )
 fi

@@ -4,10 +4,11 @@
 # This build has no Gradle, so the artifacts are fetched once, unzipped, and used as plain jars plus one
 # native library. Nothing here is committed: run this before a build on a fresh machine.
 #   ./tools/fetch-ocr.sh
-# It writes libs/*.jar and libs/jni/arm64-v8a/libmlkit_google_ocr_pipeline.so
+# It writes libs/*.jar and libs/jni/<abi>/libmlkit_google_ocr_pipeline.so for arm64-v8a, armeabi-v7a and
+# x86_64 (the last one is only packaged by a qa build).
 set -euo pipefail
 cd "$(dirname "$0")/.."
-mkdir -p libs libs/jni/arm64-v8a libs/jni/armeabi-v7a libs/cache
+mkdir -p libs libs/jni/arm64-v8a libs/jni/armeabi-v7a libs/jni/x86_64 libs/cache
 GOOGLE=https://dl.google.com/dl/android/maven2
 fetch() {  # group path, artifact, version, extension
   local g=$1 a=$2 v=$3 e=$4
@@ -17,7 +18,7 @@ fetch() {  # group path, artifact, version, extension
   if [ "$e" = "aar" ]; then mkdir -p libs/aar; cp "$out" "libs/aar/$a-$v.aar"; fi
   if [ "$e" = "aar" ]; then
     unzip -p "$out" classes.jar > "libs/$a-$v.jar"
-    for abi in arm64-v8a armeabi-v7a; do
+    for abi in arm64-v8a armeabi-v7a x86_64; do
       mkdir -p "libs/jni/$abi"
       unzip -o -j -q "$out" "jni/$abi/*.so" -d "libs/jni/$abi" 2>/dev/null || true
     done
