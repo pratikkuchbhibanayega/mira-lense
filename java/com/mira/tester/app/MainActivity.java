@@ -952,6 +952,11 @@ public class MainActivity extends Activity {
             LinearLayout actsCol = numberField("Most actions", false);
             lensNums.addView(actsCol, lm);
             run.body.addView(lensNums);
+            // No cap: he was clear that nothing may stop a run over cost. The spend is counted and shown on the
+            // panel and in the report instead, which is the part he asked for.
+            run.body.addView(UiKit.hint(this, "What the run costs is counted as it goes and printed in the "
+                    + "report. Taps, checks and pictures are judged on the phone and cost nothing; a tool that is "
+                    + "talked to costs a call a turn. Nothing ever stops a run because of cost."));
             run.body.addView(UiKit.hint(this, "Pause and stop live in the bubble. Continue gives it another "
                     + "window, even after the time is up."));
             root.addView(run.card, UiKit.full(this, UiKit.S4));

@@ -49,7 +49,7 @@ public final class Tester {
     private static final Pattern IDENTITY_FIELD = Pattern.compile("(?i)(e-?mail|phone|mobile|contact number|"
             + "user ?name|address|city|state|pin ?code|zip|postal|password|passcode|one[- ]?time|otp|"
             + "verification code|\\bcode\\b|cvv|card|expiry|expires|ifsc|account number|aadhaar|aadhar|"
-            + "\\bpan\\b|ssn|date of birth|dob|birth|age|gender|salary|upi|iban|routing|tax|gst|passport|"
+            + "\\bpan\\b|ssn|date of birth|dob|birth|\\bage\\b|gender|salary|upi|iban|routing|tax|gst|passport|"
             + "licen[cs]e number)");
 
     /**
@@ -554,7 +554,7 @@ public final class Tester {
      * A device log is the only evidence of what ran, and a log that looks like an older build cannot be told
      * from an older build. This line makes the next log say which code is live, instead of leaving it a guess.
      */
-    public static final String BUILD_MARKER = "gate=value-only place=anchor expect=picture+ocr edge=clamped look=quiet age=consume-past-checks wait=still model=budget report=pictures sheet=clear cases=complex expect=forms check=soft script=quiet check=whole-screen swipe=content retry=previous sweep=until-progress stop=live swipe=drag launch=guarded loop=guarded tap=fails swipe=evidence ensure=tab reading=stands tap=where-read steps=verbatim match=one-way picture=one-way back=once fail=next-only sweep=adaptive back=arrow-only report=cases budget=said sheetlog=post sheetlog=302-hop runid=at-start ensure=never-fails";
+    public static final String BUILD_MARKER = "gate=value-only place=anchor expect=picture+ocr edge=clamped look=quiet age=consume-past-checks wait=still model=budget report=pictures sheet=clear cases=complex expect=forms check=soft script=quiet check=whole-screen swipe=content retry=previous sweep=until-progress stop=live swipe=drag launch=guarded loop=guarded tap=fails swipe=evidence ensure=tab reading=stands tap=where-read steps=verbatim match=one-way picture=one-way back=once fail=next-only sweep=adaptive back=arrow-only report=cases budget=said sheetlog=post sheetlog=302-hop runid=at-start ensure=never-fails chat=until-goodbye-20 route=stops recover=back-twice cost=counted tool=report";
 
     public void run(boolean fresh) {
         startedAt = System.currentTimeMillis();
@@ -996,6 +996,13 @@ public final class Tester {
         El el = null;
         for (El e : before.actionable()) if (e.index == action.index) el = e;
         String refusal = refusal(action, el);
+        if (refusal != null && action.inChat) {
+            // A conversation step exists to talk to the tool: its own message and its own send are what the step
+            // is for, and neither carries anything about him. Everything else on the screen keeps the rule.
+            Log.add("chat: \"" + action.label + "\" is part of testing this tool, so the rule about sending "
+                    + "messages does not hold it back");
+            refusal = null;
+        }
         if (refusal != null && "type".equals(action.kind) && strategy instanceof ScriptedStrategy
                 && ((ScriptedStrategy) strategy).sheetValue(action.text)) {
             // The value is his, written in his sheet for this step. Nothing is invented, so the rule that keeps
@@ -1005,7 +1012,8 @@ public final class Tester {
             refusal = null;
         }
         AppMap.Edge edge = map.record(node.fingerprint, action, transitions + 1);
-        action.oneWay = action.oneWay || ONE_WAY.matcher(action.label == null ? "" : action.label).find();
+        action.oneWay = action.oneWay || (!action.inChat
+                && ONE_WAY.matcher(action.label == null ? "" : action.label).find());
         transitions++;
         if (refusal != null) {
             edge.outcome = "tap".equals(action.kind) || "type".equals(action.kind) ? "wall" : "blocked";
@@ -1795,6 +1803,18 @@ public final class Tester {
 
     public String scriptBlockedWords() {
         return strategy instanceof ScriptedStrategy ? ((ScriptedStrategy) strategy).blockedWords : "";
+    }
+
+    /** Every tool the run talked to, in order, for the report. */
+    public java.util.List<ScriptedStrategy.ChatLog> scriptChats() {
+        return strategy instanceof ScriptedStrategy
+                ? ((ScriptedStrategy) strategy).chats : new java.util.ArrayList<ScriptedStrategy.ChatLog>();
+    }
+
+    /** What the run did to get unstuck, in order, for the report. */
+    public java.util.List<String> scriptRecovery() {
+        return strategy instanceof ScriptedStrategy
+                ? ((ScriptedStrategy) strategy).recoveryNotes : new java.util.ArrayList<String>();
     }
 
     /** Every step that failed, in order, for the report. */

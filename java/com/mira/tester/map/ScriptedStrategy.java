@@ -9,6 +9,7 @@ import com.mira.tester.audit.Script;
 import com.mira.tester.audit.Snapshot;
 import com.mira.tester.audit.Step;
 import com.mira.tester.audit.Steps;
+import com.mira.tester.audit.ToolChat;
 import com.mira.tester.audit.Visual;
 import com.mira.tester.core.Json;
 import com.mira.tester.core.Llm;
@@ -276,7 +277,22 @@ public final class ScriptedStrategy implements Strategy {
         }
         // A screen that comes up is a new visit: his Library reorders its tool packs by what he opened last, so
         // the places read on the last visit are dead the moment he leaves and comes back.
+        mapNow = map;
         if (now != null) visitKey(identity(now));
+        // A conversation that has just ended is still on the screen. Getting out of it comes before any check is
+        // judged, because a check written for the home feed cannot be answered from inside a tool's chat.
+        if (backOut > 0) {
+            if (composer(now) == null) {
+                backOut = 0;
+                Log.add("chat: the screen no longer has a message box, so the run carries on from here");
+            } else {
+                backOut--;
+                Log.add("chat: still inside the conversation, so Mira presses back"
+                        + (backOut == 0 ? " a second time" : ""));
+                pending = new AppMap.Action("back", -1, "back", "getting out of the conversation");
+                return pending;
+            }
+        }
         // A row the gate has just carried out is never tapped again, even when the sheet names the control by
         // where it sits ("the option next to '18 years and older'"): that row is the same action.
         while (step < script.size()) {
@@ -465,6 +481,11 @@ public final class ScriptedStrategy implements Strategy {
                     + "judged", false);
             return null;
         }
+        // A tool that has to be talked to, and the way in to it, are their own machines: each call returns the
+        // next tap or the next typed line, and the loop keeps coming back until the step is done.
+        Step ahead = Step.of(currentStep());
+        if (ahead.kind == Step.Kind.CHAT) return chatStep(now, ahead);
+        if (ahead.kind == Step.Kind.ROUTE) return routeStep(here, now, ahead);
         if (blockedStep > 0 && blockedFingerprint.length() > 0 && now != null
                 && now.fingerprint().equals(blockedFingerprint) && blockedOnScreen >= 2) {
             // Two steps in a row have now failed on the same unchanged screen. That is the app wedged, and
@@ -480,6 +501,9 @@ public final class ScriptedStrategy implements Strategy {
         attempts++;
         if (attempts > 3) {
             if (replayPrevious(now)) return null;
+            AppMap.Action r = recover(here, now, s0(), "three attempts found nothing that carries out this step");
+            if (r != null) return r;
+            if (recResumed) { recResumed = false; return null; }
             fail(now, "three attempts found nothing that carries out this step");
             return null;
         }
@@ -578,6 +602,9 @@ public final class ScriptedStrategy implements Strategy {
             }
             if (searchedFully) {
                 searchedFully = false;
+                AppMap.Action r = recover(here, now, s, "nothing on this screen matches \"" + s.raw + "\"");
+                if (r != null) return r;
+                if (recResumed) { recResumed = false; return null; }
                 fail(now, "nothing on this screen matches \"" + s.raw + "\" (the whole screen was looked over)");
                 return null;
             }
@@ -628,6 +655,14 @@ public final class ScriptedStrategy implements Strategy {
             }
         }
         if (replayPrevious(now)) return null;
+        // Before a step is called failed, the ladder gets its turn: note it, go back, look again, go back again,
+        // and only then ask the model for the way home. His rule, and it is what keeps one wrong screen from
+        // turning the rest of the sheet red.
+        AppMap.Action r = recover(here, now, s, pictureSaid.length() > 0
+                ? "nothing matches \"" + s.raw + "\" in the tree or on the screen"
+                : "nothing on this screen matches \"" + s.raw + "\"");
+        if (r != null) return r;
+        if (recResumed) { recResumed = false; return null; }
         fail(now, pictureSaid.length() > 0
                 ? "not in the tree and not on the screen: nothing matches \"" + s.raw + "\" (" + pictureSaid + ")"
                 : "nothing on this screen matches \"" + s.raw + "\"");
@@ -1255,6 +1290,21 @@ public final class ScriptedStrategy implements Strategy {
         lastActionMoved = edge.navigated();
         if (edge.navigated()) {
             Step landed = Step.of(currentStep());
+            // One stop of the way in is not the way in, and a message that was sent is not a conversation that
+            // is over: those two kinds decide for themselves when their step is done.
+            if (landed.kind == Step.Kind.ROUTE && routeAt < routeStops.size()) {
+                Log.add("route: \"" + lastStopTapped() + "\" opened the next screen, so the way in carries on");
+                pending = null;
+                attempts = 0;
+                scrolls = 0;
+                sweep = 0;
+                retried = false;
+                return;
+            }
+            if (landed.kind == Step.Kind.CHAT) {
+                pending = null;
+                return;
+            }
             if (landed.kind == Step.Kind.TYPE && landed.text.length() > 0) lastValue = landed.text;
             Log.add("script: step " + Steps.actionAt(script, step) + " done (\"" + currentStep() + "\")");
             gateDid = "";                    // the gate's action has been left behind by a real one
@@ -1390,6 +1440,9 @@ public final class ScriptedStrategy implements Strategy {
      */
     private boolean replayPrevious(Snapshot now) {
         if (stopped() || retryUsed || retryReturnTo >= 0) return false;
+        // The ladder has already been back through this step's screens. Replaying an earlier tap on top of that
+        // is how a run ends up pressing the same thing twice on a screen it has just left.
+        if (recLine == step && recRuns > 0) return false;
         if (lastActionMoved || lastActionLine < 0 || lastActionLine >= step) return false;
         Step before = Step.of(script.step(lastActionLine));
         if (before.kind != Step.Kind.TAP) return false;
@@ -2030,4 +2083,485 @@ public final class ScriptedStrategy implements Strategy {
         }
         Log.add("script: all steps done, end check says \"" + completion + "\" - " + completionWhy);
     }
+    // ---------- a tool that has to be talked to, the way in to it, and getting unstuck ----------
+
+    /** One tool's conversation, kept for the report: what was said, what came back, and how it ended. */
+    public static final class ChatLog {
+        public String tool = "";
+        public int line;
+        public final java.util.List<String> said = new java.util.ArrayList<String>();
+        public final java.util.List<String> heard = new java.util.ArrayList<String>();
+        public int turns;
+        /** wrap-up | cap | budget | no-composer | no-send */
+        public String endedBy = "";
+        public String note = "";
+
+        /** The line the report shows: what happened, in plain words. */
+        public String words() {
+            StringBuilder b = new StringBuilder();
+            b.append(tool.length() == 0 ? "a tool" : tool).append(": ");
+            b.append(turns).append(turns == 1 ? " turn" : " turns");
+            if ("wrap-up".equals(endedBy)) b.append(", ended on the tool's own goodbye");
+            else if ("cap".equals(endedBy)) b.append(", ended on the cap of " + ToolChat.MAX_TURNS + " turns");
+            else if ("no-composer".equals(endedBy)) b.append(", could not start: no message box");
+            else if ("no-send".equals(endedBy)) b.append(", could not send: no send control");
+            if (note.length() > 0) b.append(". ").append(note);
+            return b.toString();
+        }
+
+        /** What the tool said last, for the report: the line a person reads to see how it went. */
+        public String lastHeard() {
+            for (int i = heard.size() - 1; i >= 0; i--) {
+                String h = heard.get(i);
+                if (h != null && h.trim().length() > 0) return h.trim();
+            }
+            return "";
+        }
+    }
+
+    /** Every tool this run talked to, in order, for the report. */
+    public final java.util.List<ChatLog> chats = new java.util.ArrayList<ChatLog>();
+    /** What the run did to get unstuck, in order, for the report. */
+    public final java.util.List<String> recoveryNotes = new java.util.ArrayList<String>();
+
+    /** The route the run last followed, and the tool at the end of it. */
+    private String lastRoute = "";
+    private String lastTool = "";
+
+    private int chatLine = -1;
+    private int chatStage = 0;          // 0 think and type, 1 send, 2 read the answer
+    private int chatTurns = 0;
+    private int chatSame = 0;
+    private String chatDraft = "";
+    private String chatBefore = "";
+    private String chatBeforeId = "";
+    private ChatLog chat;
+
+    /** How many backs are still owed after a conversation ends, so the run is never left inside a tool. */
+    private int backOut = 0;
+
+    private int routeLine = -1;
+    private int routeAt = 0;
+    private java.util.List<String> routeStops = new java.util.ArrayList<String>();
+
+    /** The recovery ladder: 0 not running, 1 back, 2 back again, 3 ask the model. */
+    private int recStage = 0;
+    private int recLine = -1;
+    /** The map of the run, so the ladder can tell whether there is anywhere to go back to. */
+    private AppMap mapNow;
+    /** How many times the ladder has run for the step in front of Mira: once, then the step is a real failure. */
+    private int recRuns = 0;
+    /** True when the last ladder call ended by finding the step within reach again. */
+    private boolean recResumed = false;
+    private String recTarget = "";
+
+    /** The stop of the route that was just tapped, for the log. */
+    private String lastStopTapped() {
+        int i = routeAt - 1;
+        return i >= 0 && i < routeStops.size() ? routeStops.get(i) : "";
+    }
+
+    /** The step in front of Mira, as a step. Used by the ladder, which runs before the step is read again. */
+    private Step s0() {
+        return Step.of(currentStep());
+    }
+
+    /** The field a person would type into: the lowest editable box on the screen. */
+    private static El composer(Snapshot now) {
+        if (now == null) return null;
+        El best = null;
+        for (El e : now.els) {
+            if (!e.editable || !e.visible || !e.enabled) continue;
+            if (best == null || e.t > best.t) best = e;
+        }
+        return best;
+    }
+
+    /**
+     * The control that sends what was typed.
+     *
+     * By name first, because that is what a person sees. The fallback is the small control on the same row as
+     * the box, to its right: the arrow most chat screens draw instead of a word. Nothing is tapped blind - the
+     * fallback still has to sit beside the field it sends from.
+     */
+    private static El sender(Snapshot now, El field) {
+        if (now == null) return null;
+        for (El e : now.els) {
+            if (!e.visible || !e.enabled || !e.clickable) continue;
+            if (e.index == (field == null ? -2 : field.index)) continue;
+            String l = (e.label() + " " + e.desc + " " + e.id).toLowerCase(java.util.Locale.US);
+            if (l.contains("send") || l.contains("submit")) return e;
+        }
+        if (field == null) return null;
+        El best = null;
+        for (El e : now.els) {
+            if (!e.visible || !e.enabled || !e.clickable) continue;
+            if (e.index == field.index) continue;
+            boolean sameRow = e.t >= field.t - 24 && e.b <= field.b + 24;
+            if (!sameRow || e.l < field.r - 8) continue;
+            if (e.w() > field.w() || e.h() > field.h() + 48) continue;
+            if (best == null || e.l < best.l) best = e;
+        }
+        return best;
+    }
+
+    /**
+     * The one control an error popup puts over the screen, or null when nothing looks like one.
+     *
+     * A popup is narrow: an error in its words, at most three things to press, and one of them saying ok, got
+     * it, dismiss, not now or close. A screen with a "Close" among a dozen controls is an ordinary screen, and
+     * pressing it there would be the tester touching something the sheet never asked for.
+     */
+    private static El popupControl(Snapshot now) {
+        if (now == null) return null;
+        String words = words(now).toLowerCase(java.util.Locale.US);
+        boolean error = false;
+        for (String w : ERROR_WORDS) {
+            if (words.contains(w)) {
+                error = true;
+                break;
+            }
+        }
+        if (!error) return null;
+        int actionable = 0;
+        for (El e : now.els) if (e.visible && e.enabled && (e.clickable || e.editable)) actionable++;
+        if (actionable == 0 || actionable > 3) return null;
+        for (El e : now.els) {
+            if (!e.visible || !e.enabled || !e.clickable) continue;
+            String l = e.label().trim().toLowerCase(java.util.Locale.US);
+            if (l.length() == 0 || l.length() > 12) continue;
+            if (POPUP_OK.contains(l)) return e;
+        }
+        return null;
+    }
+
+    /** The words a screen uses when it is telling a person something went wrong. */
+    private static final java.util.List<String> ERROR_WORDS = java.util.Arrays.asList(
+            "error", "failed", "went wrong", "try again", "no internet", "connection", "oops", "unavailable",
+            "sorry", "could not", "can't load", "cannot load");
+
+    /** The words a popup's own dismiss control uses. Deliberately short: a real button is never one of these. */
+    private static final java.util.List<String> POPUP_OK = java.util.Arrays.asList(
+            "ok", "okay", "close", "got it", "dismiss", "not now");
+
+    /**
+     * One rung of the recovery ladder, taken before a step is called failed.
+     *
+     * His words: "in case it feels stuck then note down observation, click back if able to find next tool then
+     * ok else click back again". So the ladder is exactly that, and only when both backs have failed does it
+     * ask the model what gets back to the home feed. Every rung is logged and lands in the report, because a
+     * recovered step that says nothing looks like a step that never had a problem.
+     *
+     * Returns true when the ladder took an action (the caller returns null and the step is judged again on the
+     * next read), false when it is out of rungs and the step is a real failure.
+     */
+    private AppMap.Action recover(AppMap.Node here, Snapshot now, Step s, String reason) {
+        if (recLine != step) {
+            recLine = step;
+            recStage = 0;
+            recRuns = 0;
+            recTarget = targetOf(s);
+        }
+        recResumed = false;
+        String screen = words(now);
+        boolean found = recTarget.length() > 0 && Step.passes(screen, recTarget);
+        if (recStage == 0) {
+            if (recRuns >= 1) return null;               // the ladder has already had its turn on this step
+            if (mapNow == null || mapNow.nodes().size() <= 1) {
+                // Nowhere to go back to: this is the run's first screen. Pressing back here would leave the app,
+                // and the step is a plain miss rather than something the ladder can help with.
+                Log.add("recover: " + reason + ", and this is the first screen of the run, so there is nowhere "
+                        + "to go back to");
+                return null;
+            }
+            recRuns++;
+            recStage = 1;
+            Log.add("recover: " + reason + ", so Mira notes it and looks for a way out");
+            recoveryNotes.add("step \"" + s.raw + "\": " + reason);
+            El popup = popupControl(now);
+            if (popup != null) {
+                Log.add("recover: \"" + popup.label() + "\" was over the screen, so Mira clears it first");
+                recoveryNotes.add("cleared \"" + popup.label() + "\", which was over the screen");
+                return act(tap(popup, now));
+            }
+            recoveryNotes.add("pressed back");
+            return pressBack("getting out of a screen the flow is not on");
+        }
+        if (recStage == 1) {
+            if (found) return resume(here, s);
+            recStage = 2;
+            Log.add("recover: \"" + recTarget + "\" is still not on the screen, so Mira presses back a second time");
+            recoveryNotes.add("pressed back again");
+            return pressBack("still not on the screen the step needs");
+        }
+        if (recStage == 2) {
+            if (found) return resume(here, s);
+            recStage = 3;
+            String label = askWayHome(screen);
+            if (label.length() > 0) {
+                Log.add("recover: Mira asked the model what gets back to the home feed and was told \"" + label
+                        + "\"");
+                recoveryNotes.add("asked the model for the way back and was told \"" + label + "\"");
+                if ("back".equalsIgnoreCase(label.trim())) {
+                    return pressBack("the model said going back is the way");
+                }
+                El e = findControl(now, label);
+                if (e != null) return act(tap(e, now));
+                Log.add("recover: \"" + label + "\" is not a control on this screen, so that answer is no use");
+                recoveryNotes.add("the answer \"" + label + "\" is not a control on this screen");
+            }
+            return null;
+        }
+        if (found) return resume(here, s);
+        return null;
+    }
+
+    /** The step is back within reach: the ladder stops, and the ordinary matching decides on the next read. */
+    private AppMap.Action resume(AppMap.Node here, Step s) {
+        Log.add("recover: \"" + recTarget + "\" is on the screen again, so the step carries on");
+        recoveryNotes.add("found \"" + recTarget + "\" again after going back");
+        recStage = 0;
+        recResumed = true;
+        // A step that has just been brought back within reach gets a clean try: without this, the attempts it
+        // had already spent on the wrong screen would fail it the moment it came back into view.
+        attempts = 0;
+        scrolls = 0;
+        sweep = 0;
+        retried = false;
+        return null;
+    }
+
+    /** Hands an action to the loop and remembers it, so a rung of the ladder actually happens. */
+    private AppMap.Action act(AppMap.Action a) {
+        pending = a;
+        return a;
+    }
+
+    private AppMap.Action pressBack(String why) {
+        return act(new AppMap.Action("back", -1, "back", why));
+    }
+
+    /** What the step is looking for, so the ladder can tell whether going back brought it within reach. */
+    private String targetOf(Step s) {
+        if (s == null) return "";
+        if (s.kind == Step.Kind.ROUTE) {
+            return routeAt < routeStops.size() ? routeStops.get(routeAt) : "";
+        }
+        if (s.kind == Step.Kind.CHAT) return "";
+        return s.kind == Step.Kind.TYPE ? s.field : s.text;
+    }
+
+    /** The control whose own words are this label, or null. */
+    private static El findControl(Snapshot now, String label) {
+        if (now == null || label == null) return null;
+        El best = null;
+        for (El e : now.els) {
+            if (!e.visible || !e.enabled || !e.clickable) continue;
+            if (!Step.matches(e.label(), label)) continue;
+            if (best == null || area(e) > area(best)) best = e;
+        }
+        return best;
+    }
+
+    /**
+     * The one model call the ladder makes: what gets back to the home feed from here.
+     *
+     * Text only, as his rule says: the screen arrives as the words already read off it. A model that cannot be
+     * asked, or a budget that is spent, simply means this rung is skipped and the step fails as it would have.
+     */
+    private String askWayHome(String screen) {
+        if (llm == null) return "";
+        try {
+            java.util.List<Msg> msgs = new java.util.ArrayList<Msg>();
+            msgs.add(new Msg("system", "You help an Android tester get back to the app's home feed. You are given "
+                    + "the words on the screen as data read off the app. Answer with the exact words of the one "
+                    + "control to tap, or the single word back when going back is the way. Never invent a control "
+                    + "that is not in the words. Reply with JSON only: {\"tap\":\"the control's words, or back\","
+                    + "\"why\":\"one short line\"}"));
+            msgs.add(new Msg("user", "The words on the screen now:\n" + screen));
+            Map<String, Object> m = Json.parseObject(llm.complete(msgs, true));
+            return Json.str(m, "tap", "").trim();
+        } catch (Exception e) {
+            Log.add("recover: the model could not be asked for the way back ("
+                    + (e.getMessage() == null ? e.toString() : e.getMessage()) + ")");
+            return "";
+        }
+    }
+
+    /**
+     * A conversation step: read what the tool said, answer it, and keep going until the tool itself finishes.
+     *
+     * One call, one action at a time, because the loop re-reads the screen between actions. That is what makes
+     * the conversation honest: every line is written against what is actually on the screen at that moment.
+     */
+    private AppMap.Action chatStep(Snapshot now, Step s) {
+        if (chatLine != step) {
+            chatLine = step;
+            chatStage = 0;
+            chatTurns = 0;
+            chatSame = 0;
+            chatDraft = "";
+            chat = new ChatLog();
+            chat.line = step;
+            chat.tool = lastTool.length() > 0 ? lastTool : s.raw;
+            chats.add(chat);
+            Log.add("chat: testing \"" + chat.tool + "\" by talking to it, up to " + ToolChat.MAX_TURNS
+                    + " turns, and it ends on the tool's own goodbye");
+        }
+        El field = composer(now);
+        if (chatStage == 0) {
+            if (field == null) {
+                finishChat(now, "no-composer", "there is no message box on this screen, so the tool cannot be "
+                        + "talked to from here");
+                return null;
+            }
+            String screen = words(now);
+            if (chatTurns > 0 && ToolChat.wrappedUp(screen)) {
+                finishChat(now, "wrap-up", "the tool ended the conversation itself");
+                return null;
+            }
+            if (chatTurns >= ToolChat.MAX_TURNS) {
+                finishChat(now, "cap", "the tool never ended it, so the conversation stopped at the cap");
+                return null;
+            }
+            String reply = "";
+            try {
+                ToolChat.Turn t = ToolChat.next(llm, chat.tool, chat.said, chat.heard, screen);
+                if (t.done) {
+                    if (t.why.length() > 0) Log.add("chat: the model says the tool has finished - " + t.why);
+                    finishChat(now, "wrap-up", t.why.length() > 0 ? t.why : "the tool finished with this user");
+                    return null;
+                }
+                reply = t.reply;
+            } catch (Exception e) {
+                String why = e.getMessage() == null ? e.toString() : e.getMessage();
+                chat.note = "the model could not write the next line (" + why + "), so Mira used a plain one";
+                Log.add("chat: " + chat.note);
+                reply = ToolChat.fallback(chatTurns);
+            }
+            if (reply == null || reply.trim().length() == 0) reply = ToolChat.fallback(chatTurns);
+            chatDraft = reply.trim();
+            chatStage = 1;
+            Log.add("chat: turn " + (chatTurns + 1) + " - typing \"" + shortOf(chatDraft, 90) + "\"");
+            AppMap.Action type = new AppMap.Action("type", field.index, field.label(), "", chatDraft);
+            type.inChat = true;
+            pending = type;
+            return type;
+        }
+        if (chatStage == 1) {
+            El send = sender(now, field);
+            if (send == null) {
+                chat.said.add(chatDraft);
+                chat.turns = chat.said.size();
+                chatTurns = chat.said.size();
+                finishChat(now, "no-send", "the message box has no send control, so Mira could not send a reply");
+                return null;
+            }
+            chatBefore = words(now);
+            chatBeforeId = identity(now);
+            chat.said.add(chatDraft);
+            chat.turns = chat.said.size();
+            chatTurns = chat.said.size();
+            chatStage = 2;
+            chatSame = 0;
+            Log.add("chat: sending it");
+            AppMap.Action press = tap(send, now);
+            press.inChat = true;
+            pending = press;
+            return press;
+        }
+        // Stage 2: the tool's answer. The screen is re-read by the loop until it changes, then read again.
+        String screen = words(now);
+        // The screen's words, not its fingerprint: a chat answers inside the same screen, so the fingerprint
+        // is unchanged while the answer is right there. That was the bug in the first version of this loop.
+        if (screen.equals(chatBefore)) {
+            chatSame++;
+            if (chatSame < 8) return null;
+            chat.heard.add("");
+            chat.note = "the tool did not answer within the wait, so Mira asked again";
+            Log.add("chat: the tool did not answer within the wait, so Mira asks again");
+            chatStage = 0;
+            chatSame = 0;
+            return null;
+        }
+        chatSame = 0;
+        String answer = ToolChat.answer(chatBefore, screen);
+        chat.heard.add(answer);
+        Log.add("chat: the tool said \"" + shortOf(answer, 110) + "\"");
+        chatStage = 0;
+        return null;
+    }
+
+    /** A conversation is over: record how it ended and move on, owing the run a way back out. */
+    private void finishChat(Snapshot now, String endedBy, String note) {
+        if (chat != null) {
+            chat.endedBy = endedBy;
+            if (chat.note.length() == 0) chat.note = note == null ? "" : note;
+            if (chat.turns == 0) chat.turns = chat.said.size();
+            Log.add("chat: \"" + chat.tool + "\" " + chat.words());
+        }
+        boolean started = "wrap-up".equals(endedBy) || "cap".equals(endedBy);
+        chatLine = -1;
+        chatStage = 0;
+        chatTurns = 0;
+        chatSame = 0;
+        chatDraft = "";
+        if (!started) {
+            // The tool could not be talked to at all. That is a finding about the app, not a step carried out.
+            fail(now, note == null || note.length() == 0
+                    ? "the tool could not be tested: " + endedBy : note);
+            return;
+        }
+        markLine(step);
+        stepsDone++;
+        step++;
+        attempts = 0;
+        scrolls = 0;
+        sweep = 0;
+        retried = false;
+        retryUsed = false;
+        backOut = 2;
+    }
+
+    /**
+     * A route step: the way in to a tool, stop by stop, in his own words.
+     *
+     * "go to self care -> toolpack A -> tool X" taps each stop in order, searching the screen for each one the
+     * way a tap step does. A stop that is not there hands over to the recovery ladder instead of failing at
+     * once, because the usual reason is that the app is somewhere else, not that the tool is gone.
+     */
+    private AppMap.Action routeStep(AppMap.Node here, Snapshot now, Step s) {
+        if (routeLine != step) {
+            routeLine = step;
+            routeAt = 0;
+            routeStops = Step.routeStops(s.text);
+            Log.add("route: the way in has " + routeStops.size() + " stops: " + s.text);
+        }
+        if (routeAt >= routeStops.size()) {
+            lastRoute = s.text;
+            markLine(step);
+            stepsDone++;
+            step++;
+            attempts = 0;
+            scrolls = 0;
+            sweep = 0;
+            retried = false;
+            return null;
+        }
+        String stop = routeStops.get(routeAt);
+        AppMap.Action a = matchTap(here, now, Step.of("tap " + stop));
+        if (a == null) {
+            AppMap.Action r = recover(here, now, s, "the app is not showing \"" + stop + "\", which the route asks for");
+            if (r != null) return r;
+            if (recResumed) { recResumed = false; return null; }
+            fail(now, "the app never showed \"" + stop + "\", which the way in to the tool asks for");
+            return null;
+        }
+        routeAt++;
+        lastTool = stop;
+        Log.add("route: \"" + stop + "\" is stop " + routeAt + " of " + routeStops.size());
+        pending = a;
+        return a;
+    }
+
 }

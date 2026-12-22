@@ -19,7 +19,12 @@ import java.util.Locale;
  */
 public final class Step {
 
-    public enum Kind {TAP, TYPE, EXPECT, ENSURE}
+    /**
+     * Six kinds now. CHAT is a tool that has to be talked to, and ROUTE is the way in to one: "self care ->
+     * toolpack A -> tool X". Both are still one line of his sheet, in the Step column he already uses, so a
+     * sheet without either of them behaves exactly as it did before.
+     */
+    public enum Kind {TAP, TYPE, EXPECT, ENSURE, CHAT, ROUTE}
 
     public final Kind kind;
     /** TYPE: the field he named. */
@@ -39,6 +44,14 @@ public final class Step {
     public static Step of(String line) {
         String raw = line == null ? "" : line.trim();
         String lower = raw.toLowerCase(Locale.US);
+        // The way in to a tool: he writes the stops with arrows between them. Checked before everything else,
+        // because the first stop is often the name of a tab and the line would otherwise read as a tap.
+        if (routeStops(raw).size() > 1 && (lower.startsWith("go to ") || lower.startsWith("goto ")
+                || lower.startsWith("navigate to ") || lower.startsWith("path "))) {
+            return new Step(Kind.ROUTE, "", stripRouteVerb(raw), raw);
+        }
+        // A tool that has to be talked to. The verbs a tap uses are excluded, so "tap Test tool" stays a tap.
+        if (isChatStep(lower)) return new Step(Kind.CHAT, "", raw, raw);
         if (lower.startsWith("expect ") || lower.startsWith("expect:")) {
             int cut = lower.startsWith("expect:") ? 7 : 7;
             return new Step(Kind.EXPECT, "", raw.substring(Math.min(cut, raw.length())).trim(), raw);
@@ -73,6 +86,42 @@ public final class Step {
             }
         }
         return new Step(Kind.TAP, "", raw, raw);
+    }
+
+    /** True when the line asks for a tool to be tested through a conversation rather than a single tap. */
+    static boolean isChatStep(String lower) {
+        if (lower == null) return false;
+        for (String verb : new String[]{"tap ", "click ", "press ", "hit ", "enter ", "type ", "fill ",
+                "expect ", "expect:", "ensure ", "ensure:", "go to ", "goto ", "navigate to "}) {
+            if (lower.startsWith(verb)) return false;
+        }
+        boolean asksToTest = lower.startsWith("test ") || lower.startsWith("test:") || lower.contains(" test ")
+                || lower.startsWith("chat with ") || lower.contains("converse");
+        boolean aboutATool = lower.contains("tool") || lower.contains("chat") || lower.contains("conversation")
+                || lower.contains("feels finished");
+        return asksToTest && aboutATool;
+    }
+
+    /** The stops of a route line: "self care -> toolpack A -> tool X" is three. */
+    public static List<String> routeStops(String line) {
+        List<String> out = new ArrayList<String>();
+        if (line == null) return out;
+        String t = line.trim();
+        for (String piece : t.split("\\s*(?:->|\\u2192|\\u00bb|\\s>\\s)\\s*")) {
+            String p = piece.trim();
+            if (p.length() > 0) out.add(p);
+        }
+        return out;
+    }
+
+    /** The route without the verb in front of it: "go to self care -> tool X" is "self care -> tool X". */
+    static String stripRouteVerb(String raw) {
+        String t = raw == null ? "" : raw.trim();
+        String lower = t.toLowerCase(Locale.US);
+        for (String verb : new String[]{"navigate to ", "go to ", "goto ", "path "}) {
+            if (lower.startsWith(verb)) return t.substring(verb.length()).trim();
+        }
+        return t;
     }
 
     /** Words that carry meaning, for matching a step against a control's own label. */

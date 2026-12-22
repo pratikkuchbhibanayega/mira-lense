@@ -7,6 +7,7 @@ import com.mira.tester.core.LlmError;
 import com.mira.tester.core.Log;
 import com.mira.tester.core.Msg;
 import com.mira.tester.core.Provider;
+import com.mira.tester.core.Usage;
 
 import java.io.ByteArrayOutputStream;
 import java.io.InputStream;
@@ -42,6 +43,9 @@ public class HttpLlm implements Llm {
     public static void resetBudget() {
         BUDGET.reset();
         gaveUp = false;
+        // One run's tokens are never added to the next one's: the total is read once, at the end, and a stale
+        // figure there would be worse than no figure at all.
+        Usage.reset();
     }
     /** A small floor between calls, so a fast run does not hammer the provider into a 429. */
     private static final long MIN_GAP_MS = 700;
@@ -163,6 +167,7 @@ public class HttpLlm implements Llm {
         if (key.length() == 0) throw new IllegalStateException("Add your API key in AI settings.");
         if (base.length() == 0) throw new IllegalStateException("Add the API base URL in AI settings.");
 
+        Usage.setModel(model);
         String body = requestBody(messages, jsonMode);
         Log.add("AI request: " + (provider == null ? "openai-compatible" : provider.label) + " model=" + model
                 + " messages=" + messages.size() + " chars=" + body.length() + " json=" + jsonMode);
@@ -341,6 +346,7 @@ public class HttpLlm implements Llm {
         Map<String, Object> msg = (Map<String, Object>) first.get("message");
         String content = Json.str(msg, "content", "");
         if (content.length() == 0) throw new IllegalStateException("AI returned an empty reply");
+        record(Usage.ofOpenAi(m));
         return content;
     }
 
@@ -361,7 +367,26 @@ public class HttpLlm implements Llm {
         }
         String s = out.toString();
         if (s.length() == 0) throw new IllegalStateException("AI returned an empty reply");
+        record(Usage.ofAnthropic((Map<String, Object>) root));
         return s;
+    }
+
+    /**
+     * What this call cost, in the provider's own numbers.
+     *
+     * Read off the answer the app already parsed: no extra request, no estimate, and no arithmetic of ours in
+     * the figure. A provider that answers without a usage block is counted as a call and said to have reported
+     * nothing, because that is the honest state of it.
+     */
+    private static void record(long[] u) {
+        if (u == null || (u[0] < 0 && u[1] < 0)) {
+            Usage.addUnreported();
+            Log.add("AI tokens: this provider answered without a usage figure");
+            return;
+        }
+        Usage.add(u[0], u[1]);
+        Log.add("AI tokens: " + Usage.number(u[0]) + " in, " + Usage.number(u[1]) + " out (this run so far: "
+                + Usage.words() + ")");
     }
 
     /** The models this key can use, newest first as the provider lists them. Empty when it cannot say. */

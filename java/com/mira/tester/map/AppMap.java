@@ -33,6 +33,12 @@ public final class AppMap {
         public boolean oneWay;
         /** Which read of the screen this action was grounded on: a tap on a stale element is never made. */
         public int gen = 0;
+        /**
+         * True for the two actions a conversation step builds itself: typing Mira's own line into the tool's
+         * message box, and sending it. They are the point of that step, so the rules that keep Mira out of
+         * other people's messages do not apply to them - and nothing else is ever marked this way.
+         */
+        public boolean inChat = false;
         /** For a "tapAt": the point on the screen, taken from a picture, never guessed. */
         public int x = -1, y = -1;
 

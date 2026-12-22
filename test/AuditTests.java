@@ -694,6 +694,10 @@ public final class AuditTests {
         caseSummaryTests();
         timeBudgetReportTests();
         sheetLogTests();
+        usageTests();
+        toolStepTests();
+        toolRunTests();
+        recoveryTests();
         stopDuringSweepTests();
         wholeScreenLoopTests();
         changedNothingTests();
@@ -3474,6 +3478,115 @@ public final class AuditTests {
      * His write-back: every sheet run posts its results once, against the spreadsheet rows it came from, and a
      * dead script can never break a run. Proven against a local stub that speaks the same contract.
      */
+    /**
+     * What a run costs, in the provider's own numbers.
+     *
+     * The whole point of this is that the figure is not ours: it is read off the answer the app already has in
+     * hand. So the test is a real call against a stub that reports a usage block, and the assertion is that the
+     * run's total is exactly the stub's figure - not an estimate, not a character count.
+     */
+    static void usageTests() throws Exception {
+        com.mira.tester.core.Usage.reset();
+        ok("usage: a fresh run starts at nothing",
+                com.mira.tester.core.Usage.calls() == 0 && com.mira.tester.core.Usage.total() == 0
+                        && "no model calls".equals(com.mira.tester.core.Usage.words()),
+                com.mira.tester.core.Usage.words());
+
+        Map<String, Object> openAi = (Map<String, Object>) com.mira.tester.core.Json.parse(
+                "{\"choices\":[{\"message\":{\"content\":\"{}\"}}],"
+                        + "\"usage\":{\"prompt_tokens\":1204,\"completion_tokens\":61}}");
+        long[] o = com.mira.tester.core.Usage.ofOpenAi(openAi);
+        ok("usage: an OpenAI answer's own figures are read", o[0] == 1204 && o[1] == 61, o[0] + "/" + o[1]);
+
+        Map<String, Object> anth = (Map<String, Object>) com.mira.tester.core.Json.parse(
+                "{\"content\":[],\"usage\":{\"input_tokens\":900,\"output_tokens\":40}}");
+        long[] a2 = com.mira.tester.core.Usage.ofAnthropic(anth);
+        ok("usage: an Anthropic answer's own figures are read", a2[0] == 900 && a2[1] == 40, a2[0] + "/" + a2[1]);
+
+        Map<String, Object> bare = (Map<String, Object>) com.mira.tester.core.Json.parse("{\"choices\":[]}");
+        long[] none = com.mira.tester.core.Usage.ofOpenAi(bare);
+        ok("usage: an answer with no usage block says so instead of guessing zero",
+                none[0] == -1 && none[1] == -1, none[0] + "/" + none[1]);
+
+        // A real call to a stub that answers the way a provider does, so the wiring is what is under test.
+        final java.net.ServerSocket socket = new java.net.ServerSocket(0, 8,
+                java.net.InetAddress.getByName("127.0.0.1"));
+        Thread stub = new Thread(new Runnable() {
+            public void run() {
+                while (!socket.isClosed()) {
+                    try {
+                        java.net.Socket s = socket.accept();
+                        java.io.InputStream in = s.getInputStream();
+                        StringBuilder head = new StringBuilder();
+                        int c;
+                        while ((c = in.read()) >= 0) {
+                            head.append((char) c);
+                            if (head.length() >= 4 && head.substring(head.length() - 4).equals("\r\n\r\n")) break;
+                        }
+                        int length = 0;
+                        String text = head.toString();
+                        int at = text.toLowerCase().indexOf("content-length:");
+                        if (at >= 0) {
+                            int end = text.indexOf("\r\n", at);
+                            length = Integer.parseInt(text.substring(at + 15, end).trim());
+                        }
+                        byte[] body = new byte[length];
+                        int got = 0;
+                        while (got < length) {
+                            int n = in.read(body, got, length - got);
+                            if (n < 0) break;
+                            got += n;
+                        }
+                        byte[] out = ("{\"choices\":[{\"message\":{\"content\":\"{\\\"done\\\":\\\"yes\\\"}\"}}],"
+                                + "\"usage\":{\"prompt_tokens\":2871,\"completion_tokens\":44}}").getBytes("UTF-8");
+                        java.io.OutputStream os = s.getOutputStream();
+                        os.write(("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: "
+                                + out.length + "\r\nConnection: close\r\n\r\n").getBytes("UTF-8"));
+                        os.write(out);
+                        os.flush();
+                        s.close();
+                    } catch (Exception e) {
+                        return;
+                    }
+                }
+            }
+        });
+        stub.setDaemon(true);
+        stub.start();
+        try {
+            com.mira.tester.app.HttpLlm llm = new com.mira.tester.app.HttpLlm(
+                    "http://127.0.0.1:" + socket.getLocalPort(), "k", "stub-model");
+            llm.complete(Arrays.asList(new Msg("user", "did it finish?")), true);
+            ok("usage: a call adds the provider's figures to the run",
+                    com.mira.tester.core.Usage.in() == 2871 && com.mira.tester.core.Usage.out() == 44
+                            && com.mira.tester.core.Usage.calls() == 1,
+                    com.mira.tester.core.Usage.words());
+            ok("usage: the run's words carry the split and the call count",
+                    "2,871 tokens in, 44 out, 1 call".equals(com.mira.tester.core.Usage.words()),
+                    com.mira.tester.core.Usage.words());
+            ok("usage: the sheet log's header gets the total in one number",
+                    "2,915 tokens".equals(com.mira.tester.core.Usage.shortWords()),
+                    com.mira.tester.core.Usage.shortWords());
+        } finally {
+            try {
+                socket.close();
+            } catch (Exception ignored) {
+            }
+        }
+
+        com.mira.tester.core.Usage.addUnreported();
+        ok("usage: a call that came back without a figure is still counted as a call",
+                com.mira.tester.core.Usage.calls() == 2 && com.mira.tester.core.Usage.unreported() == 1
+                        && com.mira.tester.core.Usage.words().contains("without a usage figure"),
+                com.mira.tester.core.Usage.words());
+
+        com.mira.tester.core.Usage.reset();
+        ok("usage: the next run starts from zero",
+                com.mira.tester.core.Usage.calls() == 0 && com.mira.tester.core.Usage.total() == 0
+                        && "no model call".equals(com.mira.tester.core.Usage.shortWords()),
+                com.mira.tester.core.Usage.shortWords());
+    }
+
     static void sheetLogTests() throws Exception {
         String csv = "Case ID,Step,Expected\n"
                 + "LIB-00,tap Think Act Feel Better,A practice\n"
@@ -4695,6 +4808,192 @@ public final class AuditTests {
     }
 
     /** The scripted strategy follows his steps and fails one honestly when it cannot be done. */
+    /**
+     * A tool that has to be talked to, the way in to it, and getting unstuck: the three things he asked for on
+     * 22 Dec, tested against a fake app with a message box, a send control and a route to the tool.
+     */
+    static void toolStepTests() throws Exception {
+        com.mira.tester.audit.Step chat = com.mira.tester.audit.Step.of("test this X tool from Toolpack A");
+        ok("tool: a line that asks to test a tool is a conversation step",
+                chat.kind == com.mira.tester.audit.Step.Kind.CHAT, chat.kind + " / " + chat.text);
+        ok("tool: 'until it feels finished' is the same kind of step",
+                com.mira.tester.audit.Step.of("Test this tool until it feels finished").kind
+                        == com.mira.tester.audit.Step.Kind.CHAT, null);
+        ok("tool: tapping a control called Test stays a tap",
+                com.mira.tester.audit.Step.of("tap Test tool").kind == com.mira.tester.audit.Step.Kind.TAP, null);
+        ok("tool: an expectation about a tool stays a check",
+                com.mira.tester.audit.Step.of("expect Test tool").kind
+                        == com.mira.tester.audit.Step.Kind.EXPECT, null);
+        ok("tool: the line about a tool in a sentence is not a tap",
+                com.mira.tester.audit.Step.of("tap the tool pack").kind == com.mira.tester.audit.Step.Kind.TAP, null);
+
+        com.mira.tester.audit.Step route = com.mira.tester.audit.Step.of(
+                "go to self care -> toolpack A -> tool X");
+        java.util.List<String> stops = com.mira.tester.audit.Step.routeStops(route.text);
+        ok("route: the way in is read as its stops",
+                route.kind == com.mira.tester.audit.Step.Kind.ROUTE && stops.size() == 3
+                        && "self care".equals(stops.get(0)) && "tool X".equals(stops.get(2)),
+                route.kind + " " + stops);
+        ok("route: an ordinary 'go to Settings' with no arrows is still a tap",
+                com.mira.tester.audit.Step.of("go to Settings").kind == com.mira.tester.audit.Step.Kind.TAP, null);
+        ok("route: a comma inside a stop is part of the stop",
+                com.mira.tester.audit.Step.routeStops("self care -> Think, Act, Feel Better -> tool X").size() == 3,
+                null);
+
+        // The tool's own goodbye is what ends a conversation, never a count of taps.
+        ok("chat: a goodbye on the screen ends the conversation",
+                com.mira.tester.audit.ToolChat.wrappedUp("Thanks for trying me. Take care!"), null);
+        ok("chat: an ordinary answer does not",
+                !com.mira.tester.audit.ToolChat.wrappedUp("How are you feeling today?"), null);
+        ok("chat: a goodbye early in a long screen does not end it",
+                !com.mira.tester.audit.ToolChat.wrappedUp("Goodbye was the word you used. "
+                        + "Now let us begin with three questions about your week and how it went for you, one at "
+                        + "a time, so take your time answering each of them in as much detail as you like. There "
+                        + "is no rush here and nothing you write is being scored or judged, so say as much or as "
+                        + "little as you want and we will go at whatever pace suits you best today."), null);
+        String before = "Tool Hi there How can I help";
+        String after = "Tool Hi there How can I help Tool I can help with sleep";
+        ok("chat: the tool's answer is the new part of the screen",
+                com.mira.tester.audit.ToolChat.answer(before, after).contains("sleep"),
+                com.mira.tester.audit.ToolChat.answer(before, after));
+        String prompt = com.mira.tester.audit.ToolChat.prompt("tool X",
+                Arrays.asList("I would like to try this"), Arrays.asList("What would you like to work on?"),
+                "Tool What would you like to work on?");
+        ok("chat: the prompt carries the conversation and the screen",
+                prompt.contains(com.mira.tester.audit.ToolChat.MARK) && prompt.contains("tool X")
+                        && prompt.contains("What would you like to work on?"), prompt);
+        ok("chat: the prompt asks for text, never a picture",
+                !prompt.toLowerCase(java.util.Locale.US).contains("screenshot")
+                        && !prompt.toLowerCase(java.util.Locale.US).contains("image"), prompt);
+
+        // What a run costs, priced for the model that ran it. No cap, and nothing that can stop a run.
+        com.mira.tester.core.Usage.reset();
+        com.mira.tester.core.Usage.setModel("openai/gpt-oss-120b");
+        ok("cost: a run that has not called the model has spent nothing",
+                com.mira.tester.core.Prices.paise(com.mira.tester.core.Usage.model(), 0, 0) == 0,
+                com.mira.tester.core.Prices.words(com.mira.tester.core.Usage.model(), 0, 0));
+        // 1,000,000 in at $0.15 and 1,000,000 out at $0.75, at 88 rupees to the dollar
+        ok("cost: a million tokens each way on gpt-oss-120b is about seventy-nine rupees",
+                com.mira.tester.core.Prices.paise("openai/gpt-oss-120b", 1000000, 1000000) == 7920,
+                com.mira.tester.core.Prices.words("openai/gpt-oss-120b", 1000000, 1000000));
+        ok("cost: the same tokens on a Claude sonnet are far dearer, because the price follows the model",
+                com.mira.tester.core.Prices.paise("claude-sonnet-4-5", 1000000, 1000000)
+                        > com.mira.tester.core.Prices.paise("openai/gpt-oss-120b", 1000000, 1000000) * 10,
+                com.mira.tester.core.Prices.words("claude-sonnet-4-5", 1000000, 1000000));
+        ok("cost: a model with no list price here still gets a figure, and the line says it is a default",
+                com.mira.tester.core.Prices.paise("some-unknown-model", 1000000, 0) > 0
+                        && com.mira.tester.core.Prices.words("some-unknown-model", 1000, 100)
+                        .contains("default rate"),
+                com.mira.tester.core.Prices.words("some-unknown-model", 1000, 100));
+        com.mira.tester.core.Usage.reset();
+    }
+
+    /** A whole run of the new kinds: the way in, the conversation, and the report that comes out of it. */
+    static void toolRunTests() throws Exception {
+        FakeApp app = new FakeApp()
+                .screen("Home", text(1, "Home", 100), el(2, "Self care", true, false, "", 400))
+                .screen("Library", el(5, "Toolpack A", true, false, "", 400))
+                .screen("Pack", el(6, "Tool X", true, false, "", 400))
+                .screen("Chat", text(7, "Tool", 100), text(8, "What would you like to work on?", 200),
+                        el(9, "Type a message", false, true, "", 800), el(10, "Send", true, false, "", 850))
+                .go("Home", "Self care", "Library")
+                .go("Library", "Toolpack A", "Pack")
+                .go("Pack", "Tool X", "Chat");
+        // The tool answers when the message is sent: the reply arrives on the same screen.
+        app.swapOnTap.put("Chat|Send", new ArrayList<El>(Arrays.asList(
+                text(7, "Tool", 100), text(8, "What would you like to work on?", 200),
+                text(11, "Let us start with your sleep. How has it been?", 300),
+                el(9, "Type a message", false, true, "", 800), el(10, "Send", true, false, "", 850))));
+
+        Script script = Script.parse("go to self care -> toolpack A -> tool X\n"
+                + "test this tool until it feels finished");
+        FakeLlm llm = new FakeLlm(
+                "{\"reply\":\"I would like to try this\",\"done\":\"no\",\"why\":\"it asked a question\"}",
+                "{\"done\":\"yes\",\"why\":\"it closed the session\"}",
+                "{\"done\":\"yes\",\"why\":\"the flow finished\"}");
+        ScriptedStrategy s = new ScriptedStrategy(llm, script, "Example");
+        Tester t = tester(app, s);
+        t.run();
+
+        ok("tool run: the way in is followed stop by stop",
+                app.tapScreens.contains("Home") && app.tapScreens.contains("Library")
+                        && app.tapScreens.contains("Pack"), app.tapScreens.toString());
+        ok("tool run: the tool is talked to, not tapped once",
+                app.lastTyped.contains("I would like to try this") && app.tapIndexes.contains(10),
+                "typed=" + app.lastTyped + " taps=" + app.tapIndexes);
+        ok("tool run: the conversation ends on the tool's own ending",
+                s.chats.size() == 1 && "wrap-up".equals(s.chats.get(0).endedBy) && s.chats.get(0).turns == 1,
+                s.chats.isEmpty() ? "no chats" : s.chats.get(0).words());
+        ok("tool run: the tool is named by the last stop of the route",
+                s.chats.size() == 1 && "tool X".equals(s.chats.get(0).tool),
+                s.chats.isEmpty() ? "" : s.chats.get(0).tool);
+        ok("tool run: both steps are counted done", s.stepsDone == 2 && !s.anyFailed(),
+                "done=" + s.stepsDone + " failed=" + s.failedCount());
+
+        // Nothing stops a run over cost. With ten million tokens already spent, a conversation still starts and
+        // still sends: the counter is visibility, not a brake.
+        com.mira.tester.core.Usage.reset();
+        com.mira.tester.core.Usage.add(10000000, 0);
+        FakeApp app2 = new FakeApp()
+                .screen("Home", text(7, "Tool", 100), text(8, "What would you like to work on?", 200),
+                        el(9, "Type a message", false, true, "", 800), el(10, "Send", true, false, "", 850));
+        Script chatOnly = Script.parse("test this tool until it feels finished");
+        FakeLlm llm2 = new FakeLlm(
+                "{\"reply\":\"I would like to try this\",\"done\":\"no\"}",
+                "{\"done\":\"yes\",\"why\":\"it closed the session\"}",
+                "{\"done\":\"yes\",\"why\":\"the flow finished\"}");
+        ScriptedStrategy s2 = new ScriptedStrategy(llm2, chatOnly, "Example");
+        Tester t2 = tester(app2, s2);
+        t2.run();
+        ok("cost: a run that has already spent thirty times the old cap still talks to the tool",
+                app2.lastTyped.contains("I would like to try this") && app2.tapIndexes.contains(10)
+                        && s2.stepsDone == 1,
+                "typed=" + app2.lastTyped + " taps=" + app2.tapIndexes + " done=" + s2.stepsDone);
+        ok("cost: nothing in the report says a run stopped on money, and the two lines are at the top",
+                !MapReport.build(t2, "Mira Lens", "Example", true, chatOnly).contains("Stopped on the budget")
+                        && MapReport.build(t2, "Mira Lens", "Example", true, chatOnly).contains("Approx cost:"),
+                null);
+        com.mira.tester.core.Usage.reset();
+
+        String md = MapReport.build(t, "Mira Lens", "Example", true, script);
+        ok("tool report: each tool gets its own short section",
+                md.contains("## Each tool") && md.contains("tool X") && md.contains("1 turn"), md);
+        ok("tool report: it quotes what the tool said last",
+                md.contains("Last thing it said"), md);
+        ok("tool report: the top of the result carries the two lines he asked for",
+                md.contains("Approx tokens used:") && md.contains("Approx cost:"), md);
+    }
+
+    /**
+     * Getting unstuck: a step that is not on the screen presses back, and when going back brings it within reach
+     * the step carries on instead of failing. His words: back, look again, back again.
+     */
+    static void recoveryTests() throws Exception {
+        FakeApp app = new FakeApp()
+                .screen("Home", text(1, "Home", 100), el(2, "Cart", true, false, "", 400),
+                        el(3, "Settings", true, false, "", 600))
+                .screen("Settings", text(4, "Settings", 100), el(5, "Notifications", true, false, "", 400))
+                .screen("Cart screen", text(6, "Your cart", 100))
+                .go("Home", "Settings", "Settings")
+                .go("Home", "Cart", "Cart screen");
+        Script script = Script.parse("open Settings\nopen the cart");
+        FakeLlm llm = new FakeLlm("{\"tap\":\"back\",\"why\":\"the cart is on the home feed\"}",
+                "{\"done\":\"yes\",\"why\":\"it is on screen\"}");
+        ScriptedStrategy s = new ScriptedStrategy(llm, script, "Example");
+        Tester t = tester(app, s);
+        t.run();
+
+        ok("recovery: going back brings the step within reach and it carries on",
+                s.stepsDone == 2 && !s.anyFailed(),
+                "done=" + s.stepsDone + " failed=" + s.failedCount() + " backs=" + app.backs);
+        ok("recovery: the run says what it did to get unstuck",
+                !s.recoveryNotes.isEmpty() && s.recoveryNotes.toString().contains("pressed back"),
+                s.recoveryNotes.toString());
+        String md = MapReport.build(t, "Mira Lens", "Example", true, script);
+        ok("recovery: the report carries the recovery, so a step that needed help does not look clean",
+                md.contains("## Getting unstuck"), md);
+    }
+
     static void scriptedStrategyTests() throws Exception {
         FakeApp app = new FakeApp()
                 .screen("Home", text(1, "Welcome", 150),

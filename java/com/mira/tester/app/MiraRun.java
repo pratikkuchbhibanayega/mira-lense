@@ -455,7 +455,8 @@ public final class MiraRun {
             auditor.maxTransitions = Math.max(5, cfg.exploreActions);
             Log.add("=== new run ===");
             Log.add("mira " + version(ctx) + " \u00b7 mode: " + mode + " \u00b7 app " + appName + " (" + fg
-                    + ") \u00b7 budget " + cfg.exploreMinutes + " min \u00b7 model " + Store.model(ctx));
+                    + ") \u00b7 window " + cfg.exploreMinutes + " min \u00b7 model " + Store.model(ctx)
+                    );
             if ("script".equals(mode)) {
                 String steps = Store.scriptOrSheet(ctx);
                 Log.add("script: " + (Store.stepsFromSheet(ctx) ? "from the imported sheet, " : "")
@@ -573,9 +574,12 @@ public final class MiraRun {
                 else skip++;
             }
             com.mira.tester.audit.Steps totals = com.mira.tester.audit.Steps.of(script);
+            // What the run cost goes in the same header line as what it did: a step count with no price
+            // beside it is the number he could not check. The split is in the report; the column has one line.
             String summary = totals.actions + (totals.actions == 1 ? " step" : " steps")
                     + " \u00b7 " + totals.checks + (totals.checks == 1 ? " check" : " checks")
-                    + " \u00b7 " + fail + " failed" + (skip == 0 ? "" : " \u00b7 " + skip + " not reached");
+                    + " \u00b7 " + fail + " failed" + (skip == 0 ? "" : " \u00b7 " + skip + " not reached")
+                    ;
             String label = new java.text.SimpleDateFormat("d MMM yyyy, h:mm a", java.util.Locale.US)
                     .format(new java.util.Date());
             String line = com.mira.tester.map.SheetLog.send(url, Store.sheetLogToken(ctx), thisRun, "Merged run",

@@ -558,6 +558,17 @@ public final class MapReport {
         b.append("# ").append(product == null || product.length() == 0 ? "Mira" : product)
                 .append(" \u00b7 ").append(appName).append('\n');
         b.append("follow my steps\n\n");
+        // His two lines, at the top where the result starts: what the run used, and what that came to for the
+        // model it actually ran. Nothing on screen during the run, and nothing that can stop one.
+        b.append("Approx tokens used: ").append(com.mira.tester.core.Usage.number(
+                com.mira.tester.core.Usage.total()))
+                .append(" (").append(com.mira.tester.core.Usage.number(com.mira.tester.core.Usage.in()))
+                .append(" in, ").append(com.mira.tester.core.Usage.number(com.mira.tester.core.Usage.out()))
+                .append(" out, ").append(com.mira.tester.core.Usage.calls())
+                .append(com.mira.tester.core.Usage.calls() == 1 ? " call" : " calls").append(")\n");
+        b.append("Approx cost: ").append(com.mira.tester.core.Prices.words(
+                com.mira.tester.core.Usage.model(), com.mira.tester.core.Usage.in(),
+                com.mira.tester.core.Usage.out())).append('\n').append('\n');
         // The run's own end kind wins: a screen that could not be read is ended by the loop, before the step
         // ever reaches the strategy, so the strategy's own kind would still say "unclear".
         String kind = "script_unreadable".equals(t.endKind) ? "script_unreadable" : t.scriptKind();
@@ -607,6 +618,31 @@ public final class MapReport {
             }
         } else {
             b.append("stopped after step ").append(done).append(" of ").append(total).append(".\n\n");
+        }
+
+
+
+        // Each tool that was talked to, in his terms: what it was, how the conversation went, how it ended and
+        // what it last said. This is the per-tool report he asked for, inside the run's own report.
+        java.util.List<ScriptedStrategy.ChatLog> chats = t.scriptChats();
+        if (!chats.isEmpty()) {
+            b.append("## Each tool\n");
+            for (ScriptedStrategy.ChatLog c : chats) {
+                b.append("- ").append(c.words()).append(" (step ").append(c.line + 1).append(")\n");
+                String last = c.lastHeard();
+                if (last.length() > 0) {
+                    b.append("  Last thing it said: \"").append(shorten(last, 180)).append("\"\n");
+                }
+                if (!c.said.isEmpty()) {
+                    b.append("  Mira sent: \"").append(shorten(c.said.get(0), 140)).append("\"\n");
+                }
+            }
+            b.append('\n');
+        }
+        if (!t.scriptRecovery().isEmpty()) {
+            b.append("## Getting unstuck\n");
+            for (String r : t.scriptRecovery()) b.append("- ").append(r).append('\n');
+            b.append('\n');
         }
 
         if (bands != null && !bands.isEmpty()) {
