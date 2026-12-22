@@ -15,6 +15,9 @@ import android.widget.Button;
 import android.widget.EditText;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
+import android.widget.Spinner;
+import android.widget.ArrayAdapter;
+import android.widget.AdapterView;
 import android.widget.TextView;
 import android.widget.Toast;
 
@@ -60,7 +63,15 @@ public class MainActivity extends Activity {
     private EditText lastField;
     /** Every box this flavour actually built, by settings id. What is not here is never touched. */
     private final java.util.Map<String, EditText> boxes = new java.util.LinkedHashMap<String, EditText>();
-    private TextView modeChat, modeExplore, modeScript, modeCases;
+    private TextView modeChat;
+    /**
+     * The one control that says which mode is active. His screenshot at 12:22 showed three cards with none of
+     * them picked, so nothing on the screen said what would actually run; this replaces them with a dropdown
+     * whose value is the mode, and the screen below it changes to match.
+     */
+    private Spinner modeSpinner;
+    /** True while the dropdown is being moved by the code rather than by him, so a repaint never re-saves. */
+    private boolean paintingMode;
     private LinearLayout scriptBox, chatOnly;
     private Button startButton;
     private String mode = "chat";
@@ -116,7 +127,9 @@ public class MainActivity extends Activity {
         }
         mode = Store.mode(this);
         if (!Flavor.appModesAvailable(this)) mode = "chat";
-        else if ("chat".equals(mode)) mode = "explore";
+        // Follow my steps is the default because it is what he runs. An install that still holds the old
+        // separate sheet mode lands here too: a sheet is a way of writing steps now, not a mode of its own.
+        else if (!"script".equals(mode)) mode = "script";
         if (scriptField != null) scriptField.setText(Store.script(this));
         paintMode();
         refreshCases();
@@ -275,24 +288,26 @@ public class MainActivity extends Activity {
         return t;
     }
 
-    /** Shows which mode is chosen, and the step box only when it matters. */
+    /** Shows which mode is chosen, and only the controls that mode needs. */
     private void paintMode() {
-        if (modeChat == null) return;
+        if (modeSpinner != null) {
+            paintingMode = true;
+            modeSpinner.setSelection("script".equals(mode) ? 1 : 0, false);
+            paintingMode = false;
+        }
         paintOne(modeChat, "chat".equals(mode));
-        paintOne(modeExplore, "explore".equals(mode));
-        paintOne(modeScript, "script".equals(mode));
-        paintOne(modeCases, "cases".equals(mode));
         if (scriptBox != null) {
-            scriptBox.setVisibility(Flavor.appModesAvailable(this)
-                    && ("script".equals(mode) || "cases".equals(mode)) ? View.VISIBLE : View.GONE);
+            // Explore asks for nothing but Start: no steps box, no sheet import, no case count. Everything a
+            // steps run needs - the steps, the sheet, the write-back - is in here and appears with that mode.
+            scriptBox.setVisibility(Flavor.appModesAvailable(this) && "script".equals(mode)
+                    ? View.VISIBLE : View.GONE);
         }
         if (chatOnly != null) {
             chatOnly.setVisibility("chat".equals(mode) ? View.VISIBLE : View.GONE);
         }
         if (startButton != null) {
             startButton.setText("chat".equals(mode) ? "Start test"
-                    : "script".equals(mode) ? "Run my steps"
-                    : "cases".equals(mode) ? "Run cases" : "Start exploring");
+                    : "script".equals(mode) ? "Run my steps" : "Start exploring");
             startButton.setVisibility(View.VISIBLE);
         }
         refreshSteps();
@@ -308,7 +323,7 @@ public class MainActivity extends Activity {
      */
     private void refreshSteps() {
         if (stepsInfo == null) return;
-        if ("cases".equals(mode)) {
+        if (false) {
             int n = com.mira.tester.audit.Cases.parse(Store.casesCsv(this)).size();
             com.mira.tester.audit.Steps sum =
                     com.mira.tester.audit.Steps.of(com.mira.tester.audit.Cases.flow(Store.casesCsv(this)));
@@ -338,7 +353,7 @@ public class MainActivity extends Activity {
             if (com.mira.tester.audit.Script.parse(typed).size() > 0) return true;
             return !com.mira.tester.audit.Cases.parse(Store.casesCsv(this)).isEmpty();
         }
-        if ("cases".equals(mode)) return !com.mira.tester.audit.Cases.parse(Store.casesCsv(this)).isEmpty();
+        // There is no separate sheet mode any more: a sheet of cases is a way of writing steps.
         return true;
     }
 
@@ -696,14 +711,31 @@ public class MainActivity extends Activity {
                     "A scripted persona talks to a chatbot app and Mira reports how the bot did.");
         }
         if (Flavor.appModesAvailable(this)) {
-        modeExplore = modeOption(modeCard, "explore", "Explore an app",
-                "Mira opens the app cold, behaves like a first-time user, and reports where it hesitated, "
-                        + "what made no sense, and where it got stuck.");
-        modeScript = modeOption(modeCard, "script", "Follow my steps",
-                "Write the flow in plain words. Mira follows it and names the exact step that broke.");
-        modeCases = modeOption(modeCard, "cases", "Test cases from a sheet",
-                "Import a sheet of cases with steps and expected results. Mira runs them in order and marks "
-                        + "each one pass or fail.");
+            // Two modes, and the dropdown is the only place they are chosen. The sheet is not a third mode any
+            // more: a sheet of cases is a way of writing steps, so it lives inside Follow my steps.
+            modeSpinner = new Spinner(this);
+            ArrayAdapter<String> options = new ArrayAdapter<String>(this,
+                    android.R.layout.simple_spinner_item, new String[]{"Explore", "Follow my steps"});
+            options.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);
+            modeSpinner.setAdapter(options);
+            modeSpinner.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener() {
+                public void onItemSelected(AdapterView<?> parent, View view, int position, long id) {
+                    if (paintingMode) return;
+                    String want = position == 1 ? "script" : "explore";
+                    if (want.equals(mode)) return;
+                    mode = want;
+                    paintMode();
+                    save();
+                }
+
+                public void onNothingSelected(AdapterView<?> parent) {
+                }
+            });
+            modeCard.addView(modeSpinner);
+            modeCard.addView(UiKit.text(this, "Explore: Mira opens the app cold and reports where it hesitated, "
+                    + "what made no sense and where it got stuck. Follow my steps: you write the flow, or import "
+                    + "a sheet of cases, and Mira follows it and names the exact step that broke.", 11.5f,
+                    UiKit.TEXT3, false));
         }
         scriptBox = UiKit.column(this);
         scriptBox.setPadding(0, UiKit.dp(this, UiKit.S3), 0, 0);
@@ -1390,10 +1422,8 @@ public class MainActivity extends Activity {
         if (!hasSteps()) {
             // Saying it here, on the screen that owns the steps, beats a run that starts, reads one screen and
             // ends with a sentence that sounds like a finding about the app.
-            String why = "cases".equals(mode)
-                    ? "No steps loaded - import a sheet first (Choose CSV or paste a link), then press Run cases."
-                    : "No steps loaded - write the steps above, or import a sheet (Choose CSV or paste a "
-                            + "link) and press Run my steps.";
+            String why = "No steps loaded - write the steps above, or import a sheet (Choose CSV or paste a "
+                    + "link), then press Run my steps.";
             refreshSteps();
             if (stepsInfo != null) {
                 stepsInfo.setText(why);

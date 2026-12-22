@@ -51,6 +51,7 @@ public final class Flavor {
 
     /** What a fresh install of this app should start on. */
     public static String defaultMode(Context c) {
-        return isLens(c) ? "explore" : "chat";
+        // Follow my steps, because that is what he actually runs. Explore is one tap away in the dropdown.
+        return isLens(c) ? "script" : "chat";
     }
 }
