@@ -23,6 +23,32 @@ public final class MapReport {
         return build(t, null, appName, scripted, script, null);
     }
 
+    /**
+     * His two lines, at the top of every report: what the run used, and what that came to for the model it ran.
+     *
+     * They live here rather than in one builder because 1.1.79 put them in the steps report only, so an explore
+     * run showed no cost at all - which is exactly what he reported at 1:32 PM on 22 Dec. A run that made no
+     * model call still prints them, as zero, so "no cost" can never again mean "no lines".
+     */
+    private static void costLines(StringBuilder b) {
+        b.append("Approx tokens used: ").append(com.mira.tester.core.Usage.number(
+                com.mira.tester.core.Usage.total()))
+                .append(" (").append(com.mira.tester.core.Usage.number(com.mira.tester.core.Usage.in()))
+                .append(" in, ").append(com.mira.tester.core.Usage.number(com.mira.tester.core.Usage.out()))
+                .append(" out, ").append(com.mira.tester.core.Usage.calls())
+                .append(com.mira.tester.core.Usage.calls() == 1 ? " call" : " calls").append(")\n");
+        b.append("Approx cost: ");
+        if (com.mira.tester.core.Usage.calls() == 0) {
+            // A run of taps and checks calls nothing, so there is no model to price it against. Saying that is
+            // better than a rupee figure attached to a model that never ran.
+            b.append(com.mira.tester.core.Prices.rupees(0)).append(" (no model calls this run)");
+        } else {
+            b.append(com.mira.tester.core.Prices.words(com.mira.tester.core.Usage.model(),
+                    com.mira.tester.core.Usage.in(), com.mira.tester.core.Usage.out()));
+        }
+        b.append('\n').append('\n');
+    }
+
     /** A sheet run also says which of his cases passed, so he does not have to count steps to find out. */
     public static String build(Tester t, String appName, boolean scripted, Script script,
                                java.util.List<com.mira.tester.audit.Cases.Band> bands) {
@@ -41,6 +67,7 @@ public final class MapReport {
         b.append("# ").append(product == null || product.length() == 0 ? "Mira" : product)
                 .append(" \u00b7 ").append(appName).append('\n');
         b.append(scripted ? "scripted run\n\n" : "first-time exploration\n\n");
+        costLines(b);
         names = map.names();
         // The verdict leads, in one sentence, before any map: this is the line a person repeats to someone else.
         if (!scripted) b.append(verdict(t)).append("\n\n");
@@ -558,17 +585,7 @@ public final class MapReport {
         b.append("# ").append(product == null || product.length() == 0 ? "Mira" : product)
                 .append(" \u00b7 ").append(appName).append('\n');
         b.append("follow my steps\n\n");
-        // His two lines, at the top where the result starts: what the run used, and what that came to for the
-        // model it actually ran. Nothing on screen during the run, and nothing that can stop one.
-        b.append("Approx tokens used: ").append(com.mira.tester.core.Usage.number(
-                com.mira.tester.core.Usage.total()))
-                .append(" (").append(com.mira.tester.core.Usage.number(com.mira.tester.core.Usage.in()))
-                .append(" in, ").append(com.mira.tester.core.Usage.number(com.mira.tester.core.Usage.out()))
-                .append(" out, ").append(com.mira.tester.core.Usage.calls())
-                .append(com.mira.tester.core.Usage.calls() == 1 ? " call" : " calls").append(")\n");
-        b.append("Approx cost: ").append(com.mira.tester.core.Prices.words(
-                com.mira.tester.core.Usage.model(), com.mira.tester.core.Usage.in(),
-                com.mira.tester.core.Usage.out())).append('\n').append('\n');
+        costLines(b);
         // The run's own end kind wins: a screen that could not be read is ended by the loop, before the step
         // ever reaches the strategy, so the strategy's own kind would still say "unclear".
         String kind = "script_unreadable".equals(t.endKind) ? "script_unreadable" : t.scriptKind();

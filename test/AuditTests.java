@@ -4955,6 +4955,12 @@ public final class AuditTests {
                 null);
         com.mira.tester.core.Usage.reset();
 
+        // Every report has the two lines, not just the steps one: 1.1.79 had them in the steps report only, so
+        // an explore run showed no cost at all.
+        String exploreMd = MapReport.build(t, "Mira Lens", "Example", false, null);
+        ok("cost: an explore report carries the two lines as well",
+                exploreMd.contains("Approx tokens used:") && exploreMd.contains("Approx cost:"), exploreMd);
+
         String md = MapReport.build(t, "Mira Lens", "Example", true, script);
         ok("tool report: each tool gets its own short section",
                 md.contains("## Each tool") && md.contains("tool X") && md.contains("1 turn"), md);
