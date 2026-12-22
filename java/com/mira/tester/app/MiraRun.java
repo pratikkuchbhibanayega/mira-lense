@@ -41,6 +41,16 @@ public final class MiraRun {
     /** The app tester: a map of screens and transitions, not a conversation. */
     /** This run's own id, made when the run starts: the sheet log names it and never repeats it. */
     private String runId = "";
+    /**
+     * The run id the PC gave us with `am start --es mira_run_id`, if any.
+     *
+     * It is taken once, at the start of the run, and then cleared: a second run started by hand must get its own
+     * id rather than inheriting the last one the PC asked for. When it is set, the run is a PC-started run, and
+     * the report is also written to Downloads under that id so a watcher on the laptop can find it.
+     */
+    public static String forcedRunId = "";
+    /** True when this run came in through the PC's intent, so its report is exported for the PC to pull. */
+    private boolean pcStarted = false;
 
     private Tester auditor;
     private String mode = "chat";
@@ -261,7 +271,10 @@ public final class MiraRun {
         // One id per run, made here, on the one path every run takes, so the sheet log always has it and can
         // never write the same column twice for one run. A continued run keeps the id it started with.
         if (!isContinue || runId.length() == 0) {
-            runId = com.mira.tester.map.RunIds.newId(System.currentTimeMillis());
+            pcStarted = forcedRunId != null && forcedRunId.trim().length() > 0;
+            runId = pcStarted ? forcedRunId.trim()
+                    : com.mira.tester.map.RunIds.newId(System.currentTimeMillis());
+            forcedRunId = "";
         }
         MiraService svc = MiraService.get();
         if (svc == null) {
@@ -505,9 +518,23 @@ public final class MiraRun {
                     Script script = "script".equals(mode) ? Store.scriptForRun(ctx) : null;
                     java.util.List<com.mira.tester.audit.Cases.Band> bands = Store.stepsFromSheet(ctx)
                             ? com.mira.tester.audit.Cases.bands(Store.casesCsv(ctx)) : null;
+                    run.runId = runId;
                     String md = MapReport.build(run, appName, "script".equals(mode), script, bands);
-                    String name = Store.saveReport(ctx, md, cont ? reportName : null);
+                    // A PC-started run is named by the id the PC gave it, so the file itself says which run it
+                    // is and a watcher needs no guessing. A run started by hand keeps the timestamped name.
+                    String wanted = cont ? reportName
+                            : pcStarted && runId.length() > 0 ? "mira-report-" + runId + ".md" : null;
+                    String name = Store.saveReport(ctx, md, wanted);
                     if (name != null) reportName = name;
+                    if (pcStarted && name != null) {
+                        // The report folder is app-private, and a PC pulling over the device bridge cannot read
+                        // it. Downloads is readable, so the PC-started run puts a copy there under the run id.
+                        String where = Store.exportToDownloads(ctx, name, md);
+                        Log.add(where == null
+                                ? "pc: the report could not be copied to Downloads, so only the app's own copy "
+                                + "exists"
+                                : "pc: the report is at " + where + " for the PC to pull");
+                    }
                     Shots.adopt(ctx, shotDir, name);
                     if ("script".equals(mode) && Store.stepsFromSheet(ctx)) {
                         sheetLog(run, script, ctx);

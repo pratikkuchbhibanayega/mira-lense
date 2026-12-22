@@ -4961,6 +4961,15 @@ public final class AuditTests {
         ok("cost: an explore report carries the two lines as well",
                 exploreMd.contains("Approx tokens used:") && exploreMd.contains("Approx cost:"), exploreMd);
 
+        // A run started by the PC carries its id into the report, so the file on disk names the run.
+        t.runId = "run-9f2c1";
+        String idMd = MapReport.build(t, "Mira Lens", "Example", true, script);
+        ok("pc: the report carries the run id the PC gave it",
+                idMd.contains("Run run-9f2c1"), idMd);
+        String idExplore = MapReport.build(t, "Mira Lens", "Example", false, null);
+        ok("pc: and so does an explore report", idExplore.contains("Run run-9f2c1"), idExplore);
+        t.runId = "";
+
         String md = MapReport.build(t, "Mira Lens", "Example", true, script);
         ok("tool report: each tool gets its own short section",
                 md.contains("## Each tool") && md.contains("tool X") && md.contains("1 turn"), md);

@@ -98,6 +98,18 @@ public class MainActivity extends Activity {
             });
     private TextView heroTitle, heroSub, heroScript, accStatus, ovStatus, notifStatus, keyStatus;
     private LinearLayout reportsBox;
+    /**
+     * The PC's way in. It starts Lens with these two extras and nothing else:
+     * <pre>
+     * am start -n com.mira.lens/com.mira.tester.app.MainActivity \
+     *     --es mira_run_id  &lt;id&gt; --es mira_run_sheet &lt;url&gt;
+     * </pre>
+     * A launch without mira_run_sheet is an ordinary launch and behaves exactly as it always has.
+     */
+    public static final String EXTRA_RUN_ID = "mira_run_id";
+    public static final String EXTRA_RUN_SHEET = "mira_run_sheet";
+    /** Set while a PC-started run waits for its sheet, so the import knows to start it without a tap. */
+    private boolean startWhenImported;
 
     @Override
     protected void onCreate(Bundle b) {
@@ -105,6 +117,36 @@ public class MainActivity extends Activity {
         setContentView(build());
         load();
         refresh();
+        pcStart();
+    }
+
+    /**
+     * A run the PC asked for, started from the intent.
+     *
+     * Everything it needs is already here: the sheet is imported the same way a pasted link is, and the run is
+     * started by the same code the Start button uses. The one difference is that nobody taps anything. If the
+     * sheet cannot be fetched the reason is shown on the screen, in the log and in a toast, because a blank
+     * screen with a run that never starts is the worst thing this could do.
+     */
+    private void pcStart() {
+        android.content.Intent in = getIntent();
+        if (in == null) return;
+        String sheet = in.getStringExtra(EXTRA_RUN_SHEET);
+        if (sheet == null || sheet.trim().length() == 0) return;
+        if (in.getBooleanExtra("mira_run_handled", false)) return;
+        in.putExtra("mira_run_handled", true);
+        String id = in.getStringExtra(EXTRA_RUN_ID);
+        com.mira.tester.app.MiraRun.forcedRunId = id == null ? "" : id.trim();
+        // A sheet the PC sends is a flow to follow, so the run is a steps run whatever the dropdown says.
+        mode = "script";
+        save();
+        paintMode();
+        if (caseLink != null) caseLink.setText(sheet.trim());
+        com.mira.tester.core.Log.add("pc: asked to start run "
+                + (com.mira.tester.app.MiraRun.forcedRunId.length() == 0 ? "(no id given)"
+                : com.mira.tester.app.MiraRun.forcedRunId) + " from " + sheet.trim());
+        startWhenImported = true;
+        fetchCasesLink();
     }
 
     @Override
@@ -550,6 +592,16 @@ public class MainActivity extends Activity {
                             importCases(text, "link");
                         } else {
                             casesError = problem;
+                            if (startWhenImported) {
+                                startWhenImported = false;
+                                com.mira.tester.core.Log.add("pc: the run did not start - the sheet could not "
+                                        + "be fetched: " + problem);
+                                if (stepsInfo != null) {
+                                    stepsInfo.setText("The PC asked for a run, but the sheet could not be "
+                                            + "fetched: " + problem);
+                                    stepsInfo.setTextColor(UiKit.WARN);
+                                }
+                            }
                             refreshCases();
                         }
                     }
@@ -563,6 +615,14 @@ public class MainActivity extends Activity {
         java.util.List<com.mira.tester.audit.Cases.Case> cases = com.mira.tester.audit.Cases.parse(csv);
         if (cases.isEmpty()) {
             casesError = com.mira.tester.audit.Cases.whyNoCases();
+            if (startWhenImported) {
+                startWhenImported = false;
+                com.mira.tester.core.Log.add("pc: the run did not start - " + casesError);
+                if (stepsInfo != null) {
+                    stepsInfo.setText("The PC asked for a run, but " + casesError);
+                    stepsInfo.setTextColor(UiKit.WARN);
+                }
+            }
             refreshCases();
             return;
         }
@@ -585,6 +645,12 @@ public class MainActivity extends Activity {
         }
         Toast.makeText(this, "Imported " + cases.size() + " cases", Toast.LENGTH_SHORT).show();
         refreshSteps();
+        if (startWhenImported) {
+            startWhenImported = false;
+            // The PC asked for this run: the sheet is loaded, so it starts now rather than waiting for a tap.
+            com.mira.tester.core.Log.add("pc: the sheet is loaded, so the run starts without a tap");
+            startTest();
+        }
     }
 
     /**

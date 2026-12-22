@@ -12,9 +12,9 @@ ABIS="arm64-v8a armeabi-v7a"
 if [ "$QA" = "qa" ]; then ABIS="$ABIS x86_64"; fi
 if [ "$FLAVOR" = "lens" ]; then
   MANIFEST=AndroidManifest-lens.xml
-  APK=mira-lens-1.1.82.apk
-  VCODE=88
-  VNAME=1.1.82
+  APK=mira-lens-1.1.83.apk
+  VCODE=89
+  VNAME=1.1.83
 else
   MANIFEST=AndroidManifest.xml
   APK=mira-v9-7.apk

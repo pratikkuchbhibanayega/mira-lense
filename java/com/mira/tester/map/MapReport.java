@@ -30,6 +30,11 @@ public final class MapReport {
      * run showed no cost at all - which is exactly what he reported at 1:32 PM on 22 Dec. A run that made no
      * model call still prints them, as zero, so "no cost" can never again mean "no lines".
      */
+    private static void runLine(StringBuilder b, Tester t) {
+        if (t == null || t.runId == null || t.runId.trim().length() == 0) return;
+        b.append("Run ").append(t.runId.trim()).append('\n').append('\n');
+    }
+
     private static void costLines(StringBuilder b) {
         b.append("Approx tokens used: ").append(com.mira.tester.core.Usage.number(
                 com.mira.tester.core.Usage.total()))
@@ -67,6 +72,7 @@ public final class MapReport {
         b.append("# ").append(product == null || product.length() == 0 ? "Mira" : product)
                 .append(" \u00b7 ").append(appName).append('\n');
         b.append(scripted ? "scripted run\n\n" : "first-time exploration\n\n");
+        runLine(b, t);
         costLines(b);
         names = map.names();
         // The verdict leads, in one sentence, before any map: this is the line a person repeats to someone else.
@@ -585,6 +591,7 @@ public final class MapReport {
         b.append("# ").append(product == null || product.length() == 0 ? "Mira" : product)
                 .append(" \u00b7 ").append(appName).append('\n');
         b.append("follow my steps\n\n");
+        runLine(b, t);
         costLines(b);
         // The run's own end kind wins: a screen that could not be read is ended by the loop, before the step
         // ever reaches the strategy, so the strategy's own kind would still say "unclear".
