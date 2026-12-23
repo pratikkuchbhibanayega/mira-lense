@@ -218,6 +218,45 @@ public final class MapReport {
         return "";
     }
 
+    /** "1.4 s" for a step, or "" when the step never ran. */
+    private static String timeWords(java.util.Map<Integer, Long> ms, int line) {
+        if (ms == null) return "";
+        Long took = ms.get(line);
+        if (took == null || took <= 0) return "";
+        long v = took;
+        if (v < 1000) return v + " ms";
+        return String.format(java.util.Locale.US, "%.1f s", v / 1000.0);
+    }
+
+    /**
+     * How much of a steps run needed the model.
+     *
+     * A written step - tap Continue, expect Welcome - is resolved on the phone: the control is found by its
+     * words, tapped, the screen waited for, the text matched. The only model calls in a steps run are the
+     * end-of-flow judgement, each turn of a tool that is talked to, and the way-home question when the ladder
+     * gets that far. Saying that in the report is what stops the next person believing every step costs a call.
+     */
+    private static String noModelLine(Tester t, Script script) {
+        java.util.Map<Integer, Integer> calls = t.scriptLineCalls();
+        int steps = 0, withCalls = 0;
+        for (int i = 0; script != null && i < script.size(); i++) {
+            if (Step.of(script.step(i)).kind == Step.Kind.EXPECT) continue;
+            steps++;
+            if (calls != null && calls.get(i) != null && calls.get(i) > 0) withCalls++;
+        }
+        if (steps == 0) return "";
+        int total = 0;
+        if (calls != null) for (Integer n : calls.values()) if (n != null) total += n;
+        StringBuilder b = new StringBuilder();
+        b.append("Model calls: ").append(total).append(" for the whole run \u00b7 ");
+        b.append(steps - withCalls).append(" of ").append(steps).append(" steps ran with no model call");
+        if (withCalls > 0) {
+            b.append(" (the rest talked to a tool or asked the way home)");
+        }
+        b.append('.');
+        return b.toString();
+    }
+
     /** What is still not known, said plainly: an untried control is a thing nobody has seen the other side of. */
     private static String unknownLine(Tester t, int untried) {
         if (untried == 0) return "";
@@ -709,6 +748,7 @@ public final class MapReport {
             }
             if (anything) b.append('\n');
         }
+        b.append(noModelLine(t, script)).append('\n');
         b.append("## The steps\n");
         java.util.List<Boolean> linesDone = t.scriptLinesDone();
         int now = t.scriptLineNow();
@@ -749,6 +789,20 @@ public final class MapReport {
                 b.append(number).append(". ").append(mark).append(' ').append(stepLine);
                 if (!passed && !failed) {
                     b.append(fails.isEmpty() ? "" : "  (not reached)");
+                }
+                // How long the step took, and whether it needed the model at all. A written step is resolved on
+                // the phone, so the answer is normally "no model" and the number is what the settle cost.
+                String took = timeWords(t.scriptStepMs(), i);
+                Integer callCount = t.scriptLineCalls() == null ? null : t.scriptLineCalls().get(i);
+                int calls = callCount == null ? 0 : callCount;
+                if (took.length() > 0 || calls > 0) {
+                    b.append("  \u00b7 ").append(took);
+                    if (calls == 0) {
+                        if (took.length() > 0) b.append(", no model call");
+                    } else {
+                        b.append(took.length() == 0 ? "" : ", ").append(calls)
+                                .append(calls == 1 ? " model call" : " model calls");
+                    }
                 }
                 b.append('\n');
             }

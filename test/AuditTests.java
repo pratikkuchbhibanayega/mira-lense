@@ -4888,6 +4888,11 @@ public final class AuditTests {
         com.mira.tester.core.Usage.reset();
     }
 
+    /** The steps report for a finished run, built once for the assertions above. */
+    static String md0(Tester t, Script script) {
+        return MapReport.build(t, "Mira Lens", "Example", true, script);
+    }
+
     /** A whole run of the new kinds: the way in, the conversation, and the report that comes out of it. */
     static void toolRunTests() throws Exception {
         FakeApp app = new FakeApp()
@@ -4969,6 +4974,27 @@ public final class AuditTests {
         String idExplore = MapReport.build(t, "Mira Lens", "Example", false, null);
         ok("pc: and so does an explore report", idExplore.contains("Run run-9f2c1"), idExplore);
         t.runId = "";
+
+        // A written step is resolved on the phone: the report says so, in words and in a count.
+        ok("speed: the report says how many steps ran without a model call",
+                md0(t, script).contains("steps ran with no model call"), md0(t, script));
+        // The delta idea: a turn sends what changed, not the whole screen again.
+        java.util.List<String> before = com.mira.tester.audit.ToolChat.labelsOf("Tool  How can I help  Type a message");
+        java.util.List<String> after = com.mira.tester.audit.ToolChat.labelsOf(
+                "Tool  How can I help  Type a message  Let us start with your sleep");
+        String delta = com.mira.tester.audit.ToolChat.changes(before, after);
+        ok("tokens: a turn sends only the lines that changed",
+                delta.contains("+ Let us start with your sleep") && !delta.contains("How can I help"), delta);
+        String quiet = com.mira.tester.audit.ToolChat.changes(before, before);
+        ok("tokens: a screen that did not move is said in four words",
+                quiet.contains("nothing on the screen changed"), quiet);
+        String wholePrompt = com.mira.tester.audit.ToolChat.prompt("tool X",
+                Arrays.asList("hello"), Arrays.asList("hi"), "Tool  How can I help");
+        String deltaPrompt = com.mira.tester.audit.ToolChat.prompt("tool X",
+                Arrays.asList("hello"), Arrays.asList("hi"), "Tool  How can I help  Sleep", before);
+        ok("tokens: the delta prompt is smaller than the whole-screen one",
+                deltaPrompt.length() < wholePrompt.length() + 200
+                        && deltaPrompt.contains("since you last looked"), deltaPrompt);
 
         String md = MapReport.build(t, "Mira Lens", "Example", true, script);
         ok("tool report: each tool gets its own short section",

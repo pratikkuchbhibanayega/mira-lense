@@ -557,6 +557,28 @@ public final class Tester {
     /** The id of this run, printed in the report so a file on disk can be matched to the run that made it. */
     public String runId = "";
 
+    /**
+     * How long each script line took, in milliseconds, and which line was in front when the run last moved.
+     *
+     * Measured where the line changes rather than inside every branch that can finish a step: one place, so the
+     * number cannot disagree with itself. This is what turns "a run feels slow" into a figure per step.
+     */
+    public final java.util.Map<Integer, Long> stepMs = new java.util.HashMap<Integer, Long>();
+    private int timedLine = -1;
+    private long timedLineAt = 0;
+
+    /** Records the time the line that has just been left behind took. Called on every turn of the loop. */
+    private void trackLine() {
+        if (!(strategy instanceof ScriptedStrategy)) return;
+        int now = ((ScriptedStrategy) strategy).lineNow();
+        if (now == timedLine) return;
+        if (timedLine >= 0 && timedLineAt > 0) {
+            stepMs.put(timedLine, System.currentTimeMillis() - timedLineAt);
+        }
+        timedLine = now;
+        timedLineAt = System.currentTimeMillis();
+    }
+
     public static final String BUILD_MARKER = "gate=value-only place=anchor expect=picture+ocr edge=clamped look=quiet age=consume-past-checks wait=still model=budget report=pictures sheet=clear cases=complex expect=forms check=soft script=quiet check=whole-screen swipe=content retry=previous sweep=until-progress stop=live swipe=drag launch=guarded loop=guarded tap=fails swipe=evidence ensure=tab reading=stands tap=where-read steps=verbatim match=one-way picture=one-way back=once fail=next-only sweep=adaptive back=arrow-only report=cases budget=said sheetlog=post sheetlog=302-hop runid=at-start ensure=never-fails chat=until-goodbye-20 route=stops recover=back-twice cost=counted tool=report";
 
     public void run(boolean fresh) {
@@ -799,6 +821,7 @@ public final class Tester {
                 List<AppMap.Action> untried = map.untriedSafe(node);
                 if (untried.isEmpty() && !map.anySafeUntried()) untried = map.untried(node);
                 AppMap.Action chosen;
+                trackLine();
                 try {
                     chosen = strategy.choose(map, node, untried, now);
                     modelFailures = 0;
@@ -1806,6 +1829,17 @@ public final class Tester {
 
     public String scriptBlockedWords() {
         return strategy instanceof ScriptedStrategy ? ((ScriptedStrategy) strategy).blockedWords : "";
+    }
+
+    /** How long each script line took, in milliseconds, for the report. */
+    public java.util.Map<Integer, Long> scriptStepMs() {
+        return stepMs;
+    }
+
+    /** Model calls per script line, for the report. */
+    public java.util.Map<Integer, Integer> scriptLineCalls() {
+        return strategy instanceof ScriptedStrategy
+                ? ((ScriptedStrategy) strategy).lineCalls : new java.util.HashMap<Integer, Integer>();
     }
 
     /** Every tool the run talked to, in order, for the report. */

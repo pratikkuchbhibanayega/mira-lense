@@ -67,10 +67,23 @@ public final class ToolChat {
     /** Ask the model for the next line. Throws when the model cannot answer, so the caller decides what to do. */
     public static Turn next(Llm llm, String tool, List<String> said, List<String> heard, String screen)
             throws Exception {
+        return next(llm, tool, said, heard, screen, null);
+    }
+
+    /**
+     * The same call, given what the screen looked like last time.
+     *
+     * This is the one place the phonedriver idea fits without its code: a chat answers inside the same screen,
+     * so nine tenths of what Mira sends is a screen the model has already read. Given the previous labels, only
+     * the added and removed lines go, and the prompt is a fraction of its old size. Nothing is invented: the
+     * lines are the labels read off the screen, before and now.
+     */
+    public static Turn next(Llm llm, String tool, List<String> said, List<String> heard, String screen,
+                            List<String> lastLabels) throws Exception {
         if (llm == null) throw new IllegalStateException("there is no model to write the next line");
         List<Msg> msgs = new ArrayList<Msg>();
         msgs.add(new Msg("system", SYSTEM));
-        msgs.add(new Msg("user", prompt(tool, said, heard, screen)));
+        msgs.add(new Msg("user", prompt(tool, said, heard, screen, lastLabels)));
         Map<String, Object> m = Json.parseObject(llm.complete(msgs, true));
         String reply = Json.str(m, "reply", "").trim();
         String done = Json.str(m, "done", "no").trim().toLowerCase(Locale.US);
@@ -79,6 +92,12 @@ public final class ToolChat {
 
     /** Everything the model is told: what the tool is, what has been said, and the screen as it reads now. */
     public static String prompt(String tool, List<String> said, List<String> heard, String screen) {
+        return prompt(tool, said, heard, screen, null);
+    }
+
+    /** The prompt, with the screen either whole or only what changed since the last turn. */
+    public static String prompt(String tool, List<String> said, List<String> heard, String screen,
+                                List<String> lastLabels) {
         StringBuilder b = new StringBuilder();
         b.append(MARK).append('\n');
         b.append("The tool being tested: ").append(tool == null || tool.length() == 0 ? "a tool in the app" : tool)
@@ -96,7 +115,14 @@ public final class ToolChat {
                 b.append("  ").append(i + 1).append(". ").append(oneLine(heard.get(i))).append('\n');
             }
         }
-        b.append("\nThe screen as it reads right now:\n").append(oneLine(screen)).append('\n');
+        if (lastLabels == null || lastLabels.isEmpty()) {
+            b.append("\nThe screen as it reads right now:\n").append(oneLine(screen)).append('\n');
+        } else {
+            // Only what moved. A chat that answers in place changes two or three lines, and sending the whole
+            // screen again is what made every turn expensive.
+            b.append("\nWhat changed on the screen since you last looked (the rest is as it was):\n");
+            b.append(changes(lastLabels, labelsOf(screen))).append('\n');
+        }
         b.append("\nHas the tool finished with you? If it has, set done to \"yes\" and leave reply empty.\n");
         b.append("Reply with JSON only: {\"reply\":\"the next message, or empty when it is done\","
                 + "\"done\":\"yes|no\",\"why\":\"one short line\"}");
@@ -145,6 +171,47 @@ public final class ToolChat {
         };
         return lines[Math.max(0, turn) % lines.length];
     }
+
+    /** The screen as separate labels, so a change can be described as lines rather than as a wall of text. */
+    public static List<String> labelsOf(String screen) {
+        List<String> out = new ArrayList<String>();
+        if (screen == null) return out;
+        for (String piece : screen.split("\\s{2,}|\\n")) {
+            String p = piece.trim();
+            if (p.length() > 0 && !out.contains(p)) out.add(p);
+        }
+        if (out.size() <= 1 && screen.trim().length() > 0) {
+            out.clear();
+            out.add(screen.trim());
+        }
+        return out;
+    }
+
+    /**
+     * What appeared and what went, as "+ line" and "- line", capped so a whole new screen is not a wall either.
+     * Nothing changed is said plainly: the model is told the screen did not move, which is itself information.
+     */
+    public static String changes(List<String> before, List<String> after) {
+        List<String> was = before == null ? new ArrayList<String>() : before;
+        List<String> now = after == null ? new ArrayList<String>() : after;
+        StringBuilder b = new StringBuilder();
+        int added = 0, gone = 0;
+        for (String line : now) {
+            if (was.contains(line)) continue;
+            if (added++ >= MAX_CHANGE_LINES) break;
+            b.append("+ ").append(oneLine(line)).append('\n');
+        }
+        for (String line : was) {
+            if (now.contains(line)) continue;
+            if (gone++ >= MAX_CHANGE_LINES) break;
+            b.append("- ").append(oneLine(line)).append('\n');
+        }
+        if (b.length() == 0) return "(nothing on the screen changed)";
+        return b.toString().trim();
+    }
+
+    /** How many changed lines one prompt carries: enough to describe a new answer, never a whole screen. */
+    private static final int MAX_CHANGE_LINES = 12;
 
     /** One line, with the screen's line breaks and runs of spaces flattened: prompts are not screens. */
     public static String oneLine(String s) {
